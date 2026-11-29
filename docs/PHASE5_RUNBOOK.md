@@ -77,12 +77,35 @@ python scripts/phase5_eval.py --models qwen3-8b-base \
 
 The command can be rerun safely: finished episodes are skipped and failed ones retried. It exits non-zero while any episode has an infrastructure error.
 
-## 5. Tables
+## 4b. Secret `test` split (Phase 6)
+
+This is the dev-overfitting check for the 8B arms: 8 held-out families × 25 secret-hashed tasks × 2 draws, calibrated prompt, 7 models. That is 2,800 episodes, about 1.5–2 h on one A100.
+* Copy the secret to the VM by hand (`scp pullgym_v02.secret ...`). It is gitignored and must never be committed.
+* The driver reads it in its own process only. It never reaches the workspace or the subprocess environment.
+* The adapters are in `runs/phase5/adapters/<run>/final_adapter` on the laptop; rsync them to the VM first.
+
+```bash
+A=runs/phase5/adapters
+python scripts/phase5_eval.py --sets test --secret-file pullgym_v02.secret --models qwen3-8b-base \
+  $(for arm in binary log_score; do for s in 0 1 2; do
+      n=qwen3-8b_${arm}_mt_s$s; echo --adapter $n=$A/$n/final_adapter; done; done)
+```
+
+Output goes to `runs/phase5/eval/test_calibrated/`, and `phase5_analysis.py` picks it up automatically.
+
+## 5. Tables, figures and the code audit
 
 ```bash
 python scripts/phase5_analysis.py --format md > runs/phase5/phase5_tables.md
+python scripts/phase5_figure.py                      # docs/assets/phase5_{training,deltas}.{png,pdf}
+python scripts/phase5_code_audit.py --format md > runs/phase5/phase5_code_audit.md
 ```
 
-The analysis averages each arm over its training seeds and draws for every task, then runs a bootstrap over tasks for `log_score − binary`, `log_score − base` and `binary − base`. It also prints the per-seed spread and the Tier-1 width-inflation audit.
+The analysis averages each arm over its training seeds and draws for every task, then runs a bootstrap over tasks for `log_score − binary`, `log_score − base` and `binary − base`. It also prints:
+* the per-seed spread;
+* medians and 10% trimmed means, because floor-clipped episodes dominate means;
+* the Tier-1 width-inflation audit (p10 / median / p90 / geometric mean).
+
+The code audit reads the answer-writing code of every valid episode. It flags answers that come from fabricated data or that do not depend on the data (the same answer on 3 or more different tasks). It then re-tests the arm comparison with those answers scored as invalid.
 
 Claim OOD transfer only if the paired CI excludes zero. Otherwise the claim is "log score does no harm OOD".

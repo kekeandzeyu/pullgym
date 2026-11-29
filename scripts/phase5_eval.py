@@ -7,12 +7,18 @@ The harness is exactly the training one (`pullgym.rl_multiturn` constants):
 setting (temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.0, thinking
 off); each draw uses its own sampling seed.
 
-Sets (decided 2026-11-28, see plan-v0.2.0.md Phase 5 amendment):
-  id   TRAIN_FAMILIES x 15 dev seeds, calibrated, 2 draws
-  ood  OOD_V01 + OOD_V02 x 25 dev seeds, calibrated and neutral, 4 draws
+Sets (decided 2026-11-28, see plan-v0.2.0.md Phase 5 amendment; `test` added in Phase 6):
+  id    TRAIN_FAMILIES x 15 dev seeds, calibrated, 2 draws
+  ood   OOD_V01 + OOD_V02 x 25 dev seeds, calibrated and neutral, 4 draws
+  test  OOD_V01 + OOD_V02 x 25 secret-hashed test seeds, calibrated, 2 draws
+        (needs --secret-file; the secret stays in this process, never in the
+        workspace or the subprocess environment)
 
 Output: <out>/<set>_<variant>/draw<d>/<model>/<task>/..., resumable (rerun the
 same command; finished episodes are skipped, failed ones retried).
+
+    python scripts/phase5_eval.py --sets test --secret-file pullgym_v02.secret \
+        --models qwen3-8b-base --adapter ...
 
     python scripts/phase5_eval.py --models qwen3-8b-base \\
         --adapter qwen3-8b_log_score_mt_s0=runs/phase5/train/qwen3-8b_log_score_mt_s0/final_adapter
@@ -39,9 +45,10 @@ from pullgym.rl_multiturn import (
 from pullgym.runner import OpenAICompatibleAgent, run_suite
 
 SETS = {
-    # name: (families, tasks per family, variants, draws)
-    "id": (TRAIN_FAMILIES, 15, ("calibrated",), 2),
-    "ood": (OOD_V01_FAMILIES + OOD_V02_FAMILIES, 25, ("calibrated", "neutral"), 4),
+    # name: (families, tasks per family, variants, draws, split)
+    "id": (TRAIN_FAMILIES, 15, ("calibrated",), 2, "dev"),
+    "ood": (OOD_V01_FAMILIES + OOD_V02_FAMILIES, 25, ("calibrated", "neutral"), 4, "dev"),
+    "test": (OOD_V01_FAMILIES + OOD_V02_FAMILIES, 25, ("calibrated",), 2, "test"),
 }
 
 
@@ -59,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="LoRA adapter to load into the server and evaluate (repeatable)")
     p.add_argument("--sets", default="id,ood")
     p.add_argument("--draws", type=int, help="override the number of draws for every set")
+    p.add_argument("--secret-file", help="private secret for the `test` set (e.g. pullgym_v02.secret)")
     p.add_argument("--out", default="runs/phase5/eval")
     p.add_argument("--concurrency", type=int, default=64)
     p.add_argument("--temperature", type=float, default=0.7)
@@ -66,6 +74,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--top-k", type=int, default=20)
     p.add_argument("--presence-penalty", type=float, default=1.0)
     args = p.parse_args(argv)
+
+    set_names = [s for s in args.sets.split(",") if s]
+    unknown = [s for s in set_names if s not in SETS]
+    if unknown:
+        print(f"unknown --sets {unknown}; choose from {sorted(SETS)}", file=sys.stderr)
+        return 2
+    secret = None
+    if any(SETS[s][4] == "test" for s in set_names):
+        if not args.secret_file or not Path(args.secret_file).is_file():
+            print("the `test` set needs --secret-file pointing at the private secret", file=sys.stderr)
+            return 2
+        secret = Path(args.secret_file).read_text().strip()
 
     models = [m for m in args.models.split(",") if m]
     served = {m["id"] for m in json.loads(
@@ -84,8 +104,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     failures = 0
-    for set_name in args.sets.split(","):
-        fams, n, variants, draws = SETS[set_name]
+    for set_name in set_names:
+        fams, n, variants, draws, split = SETS[set_name]
         draws = args.draws or draws
         families = [get_family(f) for f in fams]
         for variant in variants:
@@ -102,7 +122,8 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     t0 = time.monotonic()
                     job_dir, outcomes = run_suite(
-                        families, split="dev", n=n, start=0, variant=variant, agent=agent,
+                        families, split=split, n=n, start=0, variant=variant, agent=agent,
+                        secret=secret,
                         out_dir=Path(args.out) / f"{set_name}_{variant}" / f"draw{d}",
                         job_id=model, concurrency=args.concurrency,
                         tool_timeout_sec=MT_TOOL_TIMEOUT_SEC, resume=True,

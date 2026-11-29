@@ -8,6 +8,10 @@ score on a task is its mean over all training seeds and draws, so evaluation
 sampling noise and seed noise are averaged before tasks are resampled. The
 bootstrap (10k, fixed seed) runs over tasks.
 
+Floor-clipped episodes (reward -20) dominate means, so every mean comes with a
+median (`rew_med`) and a 10% trimmed mean (`rew_trim`), and the paired tables
+add a 10% trimmed mean of the per-task differences with its own bootstrap CI.
+
     python scripts/phase5_analysis.py [--root runs/phase5/eval] [--format md]
 """
 
@@ -21,6 +25,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from scipy.stats import trim_mean
 
 from pullgym.report import load_episodes
 from pullgym.rl import OOD_V01_FAMILIES, OOD_V02_FAMILIES, TRAIN_FAMILIES
@@ -34,6 +39,29 @@ GROUPS = {
 }
 TIER1 = ("line_fit", "weighted_mean", "counting_rate")
 PAIRS = [("log_score", "binary"), ("log_score", "base"), ("binary", "base")]
+TRIM = 0.10  # fraction cut from each tail for the robust statistics
+
+
+def trimmed(x) -> float:
+    x = np.asarray(list(x), dtype=float)
+    return float(trim_mean(x, TRIM)) if len(x) else float("nan")
+
+
+def paired_trimmed(a, b, n_boot: int = 10_000, seed: int = 0) -> dict[str, float]:
+    """10% trimmed mean of the paired differences a_i - b_i, with a bootstrap 95%
+    CI over pairs (fixed seed, like `stats.paired_difference`)."""
+    d = np.asarray(list(a), dtype=float) - np.asarray(list(b), dtype=float)
+    out = {"n": len(d), "mean": trimmed(d), "ci_lo": float("nan"), "ci_hi": float("nan")}
+    if len(d) >= 2:
+        idx = np.random.default_rng(seed).integers(0, len(d), size=(n_boot, len(d)))
+        boots = trim_mean(d[idx], TRIM, axis=1)
+        out["ci_lo"], out["ci_hi"] = (float(v) for v in np.percentile(boots, [2.5, 97.5]))
+    return out
+
+
+def gmean(x) -> float:
+    x = np.asarray([v for v in x if v > 0], dtype=float)
+    return float(np.exp(np.log(x).mean())) if len(x) else float("nan")
 
 
 def rl_reward(r: dict) -> float:
@@ -112,10 +140,10 @@ def main() -> int:
                 lines.append([
                     arm if seed == "all" else f"  seed {seed}", str(s["n"]), _f(s["valid_rate"], True),
                     _f(s.get("reward_mean")), _f(st.median(r["reward"] for r in rs)),
-                    _f(s.get("reward_valid_mean")), _f(s.get("cov68"), True), _f(s.get("cov95"), True),
+                    _f(trimmed(r["reward"] for r in rs)), _f(s.get("reward_valid_mean")), _f(s.get("cov68"), True), _f(s.get("cov95"), True),
                     _f(s.get("sharpness_gmean"), nd=2), _f(s.get("pinball_skill_clipped_mean")),
                 ])
-            print(table(["arm", "n", "valid", "rew_all", "rew_med", "rew_v", "cov68", "cov95",
+            print(table(["arm", "n", "valid", "rew_all", "rew_med", "rew_trim", "rew_v", "cov68", "cov95",
                          "sharp_g", "pinball"], lines, args.format))
             # Paired by task: mean over seeds x draws per arm.
             per_task = defaultdict(lambda: defaultdict(list))
@@ -136,6 +164,11 @@ def main() -> int:
                     pct = metric == "valid"
                     lines.append([f"{a} - {b}", metric, str(d["n"]), _f(d["mean"], pct),
                                   f"[{_f(d['ci_lo'], pct)}, {_f(d['ci_hi'], pct)}]"])
+                    if metric == "rew_all":
+                        t = paired_trimmed([fn(per_task[k][a]) for k in keys],
+                                           [fn(per_task[k][b]) for k in keys])
+                        lines.append([f"{a} - {b}", "rew_all, 10% trimmed diff", str(t["n"]),
+                                      _f(t["mean"]), f"[{_f(t['ci_lo'])}, {_f(t['ci_hi'])}]"])
             # Valid-only pairing: tasks where both arms produced at least one valid answer
             # (selection-biased towards tasks the weaker arm can do; read with rew_all).
             vt = defaultdict(lambda: defaultdict(list))
@@ -187,9 +220,10 @@ def main() -> int:
                 for fam in TIER1:
                     sh = [r["sharpness"] for r in t1 if r["model"] == model and r["family"] == fam
                           and r["valid"] and r["sharpness"] > 0]
-                    cells.append(" / ".join(f"{v:.2f}" for v in np.percentile(sh, [10, 50, 90])) if sh else "-")
+                    cells.append(" / ".join(f"{v:.2f}" for v in [*np.percentile(sh, [10, 50, 90]), gmean(sh)])
+                                 if sh else "-")
                 lines.append(cells)
-            print("### Tier-1 sharpness p10 / median / p90 per model (should stay near 1.00)\n")
+            print("### Tier-1 sharpness p10 / median / p90 / geometric mean per model (should stay near 1.00)\n")
             print(table(["model", *TIER1], lines, args.format))
     return 0
 
