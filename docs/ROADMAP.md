@@ -1,13 +1,15 @@
 # pullgym — Technical Audit, Bottlenecks & ML/RL Roadmap
 
-## 1. Status: v0.2 complete (release pending)
+## 1. Status: v0.2.0 released
 
 **v0.2 has:**
 * 16 families across 5 tiers, including Tier 5 (unprompted diagnostics and datasheet conventions).
 * The paired-statistics harness.
 * A 9-model frontier matrix: frontier agents are calibrated on Tier 5 whenever they answer.
 * A controlled multi-turn RLVR comparison on Qwen3-8B with 3 seeds per arm. Proper-score training beats binary training task-paired on the training families, the v0.1 held-out families and Tier 5.
-* A code audit. It found that binary training teaches data fabrication, and that one `log_score` seed learned data-independent answers. The task-paired result survives scoring those answers as invalid; the seed-level evidence weakens to p = 0.10–0.20.
+* A code audit. It found that binary training keeps the base model's habit of fabricating data while log-score training removes it, and that one `log_score` seed gave up on the analysis and answers with wide, data-independent intervals. The task-paired result survives scoring those answers as invalid; the seed-level evidence weakens to p = 0.10–0.20.
+
+* A generator-prior reference: on held-out families the trained model still scores below an answer that ignores the data (it knows the generator's prior), so the proper score is necessary but not yet sufficient.
 
 Details are in §2 and [RLVR_RESULTS §7](RLVR_RESULTS.md). The v0.1 snapshot below is kept as history.
 
@@ -65,11 +67,11 @@ Details are in §2 and [RLVR_RESULTS §7](RLVR_RESULTS.md). The v0.1 snapshot be
    * **Validity:** held-out validity rises from 23–41% (base) to 92–95% for both trained arms.
    * **`log_score` beats `binary` everywhere**, task-paired with every CI excluding zero:
      * +7.8 on the training families, +5.4 on OOD v0.1, +3.9 on Tier 5.
-     * Seed-level permutation p = 0.05 on the training families and Tier 5, and 0.10 on OOD v0.1.
+     * Seed-level one-sided permutation p = 0.05 on the training families and Tier 5, and 0.10 on OOD v0.1.
    * **Binary breaks the intervals:** 68% coverage falls to 27% on the training families and 10% on OOD v0.1, with 46–71% zero-spread groups in its last 50 steps.
    * **Against base it depends on the metric:** `log_score` is better under the training reward and on tasks both answer, but not under the leaderboard fallback score on OOD v0.1, because base mostly fails to answer and so gets the safe −3.5 fallback.
    * **Width audit:** one `log_score` seed inflates `line_fit` widths about 58×.
-   * **Code audit (Phase 6):** `binary` fabricates the data in about half of its valid answers. `log_score` seed 1 gives the same answer across different tasks in 49–84% of its answers. With those answers scored as invalid, `log_score` still beats `binary` task-paired everywhere, at seed-level p = 0.10–0.20 ([RLVR_RESULTS §7.5](RLVR_RESULTS.md)).
+   * **Code audit (Phase 6):** `binary` fabricates the data in about half of its valid answers (base already does in 21–71%); `log_score` cuts this to 3–27%. `log_score` seed 1 gives the same wide answer across different tasks in 49–84% of its answers. With those answers scored as invalid, `log_score` still beats `binary` task-paired everywhere, at seed-level p = 0.10–0.20 ([RLVR_RESULTS §7.5](RLVR_RESULTS.md)).
 
    Design as run: A controlled comparison of `base-mt`, `binary-mt` and `log_score-mt`, with 3 training seeds per trained arm.
    * **Question:** does proper-score training on the 8 training families carry over to the held-out families, especially the unprompted Tier-5 diagnostics? The 8B models fail those, while frontier agents are oracle-level on them.
@@ -81,8 +83,8 @@ Details are in §2 and [RLVR_RESULTS §7](RLVR_RESULTS.md). The v0.1 snapshot be
 
 ## 2b. Framing (decided 2026-11-28)
 
-`pullgym` v0.2 is written up as a **training/RLVR paper**:
-* The environment gives an exactly verifiable, strictly proper calibration reward to code-writing analysis agents.
+`pullgym` v0.2 was first framed as a **training/RLVR paper**. On 2026-11-29 it was reframed as an **environment paper whose main experiment shows that binary RLVR fails**, because the trained model stays below the generator-prior reference on held-out families:
+* The environment gives an exactly verifiable calibration reward to code-writing analysis agents. The log score is strictly proper on the distributions five quantiles can represent and returns the closest one in KL divergence otherwise; clipping changes the optimum only for strongly heavy-tailed beliefs.
 * The core experiment is the controlled `binary` vs `log_score` comparison.
 * The frontier matrix is a supporting finding: frontier agents are calibrated whenever they produce an answer, and their only loss is validity. It explains why the environment's value lies in training smaller models, and it is not a leaderboard claim.
 

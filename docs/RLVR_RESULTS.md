@@ -259,7 +259,7 @@ Reproduce:
 
 **Statistics.**
 * **Pairing:** each arm's score on a task is its mean over 3 seeds × all draws. The bootstrap resamples tasks.
-* **Seed-level test:** an exact permutation test over the 6 training runs. With 3 vs 3 runs, the smallest possible p is 0.05.
+* **Seed-level test:** an exact one-sided permutation test (`log_score` > `binary`) over the 6 training runs. With 3 vs 3 runs, the smallest possible p is 0.05 (0.10 two-sided).
 * **Metrics:**
   * `rew_all` is the leaderboard score. An invalid answer scores the prior fallback minus 1, about −3.5.
   * `rl_reward` is the training objective. An invalid answer scores −12, and valid answers are clipped at −10.
@@ -325,13 +325,19 @@ Reproduce:
    * Seeds 0 and 2 are 6–10× too wide on `counting_rate`. `binary` seed 2 shows the same factor there, which suggests a recurring modelling error rather than reward hacking.
    * So the floor-clipped log score does leave a lazy-widening path open on some seeds. Lowering the floor, or adding a sharpness-aware proper score such as CRPS, is the obvious follow-up.
    * Coverage stays below nominal everywhere (ID cov68 52%), so the models are, on balance, still overconfident.
+7. **The trained model still scores below the generator-prior answer on held-out families.**
+   * The generator-prior answer reports the prior quantiles of the target (the leaderboard fallback before its −1 penalty). It ignores the data but knows the generator's prior, which agents are not shown, so it is a reference point and not an agent baseline. It scores −3.37 on ID, −2.36 on v0.1 and −2.21 on Tier 5.
+   * `log_score` − prior, task-paired: −0.30 [−0.94, +0.30] on ID, −7.49 [−8.44, −6.55] on v0.1, −3.91 [−4.63, −3.21] on Tier 5; per seed on the held-out sets from −8.88 to −2.79, every CI excluding 0. Neutral prompt: −7.69, −4.20. Test split: −7.25, −3.22.
+   * Widening every valid `log_score` answer about its median by k does not close the gap: k = 3 (best on ID, −3.12) leaves −7.53 and −4.33, and even k = 10 leaves −6.33 and −4.23. Many held-out medians are wrong, not only overconfident.
+   * Every `log_score` seed's training reward was still rising at step 150 (+0.27 to +0.64 between steps 101–125 and 126–150), while `binary` had flattened (|Δ| ≤ 0.07).
+   * Reproduce: `python scripts/phase5_reference_ladder.py`.
 
 ### 7.4 Limitations
 
 * **One base model**, Qwen3-8B 4-bit. Each run has 150 steps and sees about 600 distinct tasks.
 * **Seeds:** with 3 seeds per arm, the seed-level test cannot go below p = 0.05.
 * **Harnesses differ:** the frontier models (Phase 4) used 20 turns in tools mode, while these runs use 4 turns in code mode. The frontier numbers are a reference ceiling, not a head-to-head comparison.
-* **Test split:** evaluated in §7.6. Every dev conclusion reproduces.
+* **Test split:** evaluated in §7.6. The comparisons with `binary` and the generator-prior gap reproduce; `log_score`'s both-valid lead over base on v0.1 does not.
 * **KL spikes:** 4 of the 900 logged training steps had a mean k3 KL above 1.
   * The steps: binary seed 1 steps 43 and 136, binary seed 2 step 37, log_score seed 0 step 38 (1.3 × 10¹³).
   * The k3 estimator e^d − d − 1 explodes when one sampled token's log-probability under the policy falls about 30 nats below the reference's.
@@ -355,8 +361,8 @@ Share of valid answers flagged (calibrated prompt):
 | Held-out v0.1, fabricated or constant | 27% | 68% (80 / 94 / 30) | 36% (4 / 83 / 16) |
 | Held-out Tier 5, fabricated or constant | 70% | 58% (80 / 83 / 14) | 34% (7 / 85 / 9) |
 
-* **Binary RLVR teaches fabrication.** A valid answer scores 0 instead of −1 even when it is built on invented data, so making up the data is a cheap way to secure validity. Two of the three `binary` seeds fabricate in most of their answers.
-* **One `log_score` seed (seed 1) learned a data-independent shortcut.** For example, it answers every `outliers` task with `[8.5, 9.0, 9.81, 10.6, 12.0]`. It is also the seed that inflates `line_fit` widths 58×. Seeds 0 and 2 stay below 10% flagged.
+* **Binary RLVR keeps the base model's fabrication habit; the log score removes it.** Base already fabricates in 21–71% of its few valid answers. Binary training raises this on the training families and v0.1 and lowers it on Tier 5, staying at 46–59%, while `log_score` cuts it to 3–27%. Under the binary reward, an answer built on invented data earns the same as an honest analysis whose median misses, and both beat a crash; under the log score, an invented narrow answer that misses by many σ earns far less than an honest wide one. Two of the three `binary` seeds fabricate in most of their answers.
+* **One `log_score` seed (seed 1) gave up on the analysis.** Its wide, data-independent answers are calibrated but uninformative, which a proper score charges little for; they are counted separately because they show no analysis skill. For example, it answers every `outliers` task with `[8.5, 9.0, 9.81, 10.6, 12.0]`. It is also the seed that inflates `line_fit` widths 58×. Seeds 0 and 2 stay below 10% flagged.
 * **Strict re-test:** score every flagged answer as invalid (−12) under `rl_reward`.
 
 | Set | log_score − binary [95% CI] | seed perm p | log_score − base [95% CI] |
@@ -396,7 +402,7 @@ Share of valid answers flagged (calibrated prompt):
   * `log_score` − base is +1.92 and +4.71.
 * **Code audit:** fabricated-or-constant shares are 0.6–4% for `log_score` seed 0, 85–86% for `log_score` seed 1, 82–92% for `binary` seeds 0–1, and 15–26% for `binary` seed 2.
 
-**Every dev conclusion reproduces on the test split**, with effect sizes within the dev CIs (dev: +5.4 and +3.9 against `binary`; −3.4 and −0.7 against base).
+**The main dev conclusions reproduce on the test split**, with effect sizes within the dev CIs (dev: +5.4 and +3.9 against `binary`; −3.4 and −0.7 against base). **One does not:** on tasks both answered, `log_score`'s `rew_v` lead over base on v0.1 is +0.18 [−1.51, +1.84] on test (58 tasks), against +3.73 [+2.38, +5.01] on dev; on Tier 5 it is +9.00 [+6.20, +11.58] (33 tasks).
 
 **Environment checks:**
 * **CPU contention:**

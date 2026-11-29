@@ -8,7 +8,7 @@ The question it answers:
 
 > When an agent reports a 68% interval on a measured quantity, how often does the true value fall inside it? A calibrated analyst is right 68% of the time.
 
-> **Status: v0.2 (`0.2.0.dev0`, release pending).** The components below all work: 16 experiment families across five tiers, the scorer, the Harbor exporter, the fast runner, the reporting tool, and the multi-turn RLVR pipeline (rollouts, Dr. GRPO trainer, evaluation, analysis). Every family's reference analysis is verified calibrated. The headline result is a controlled comparison of proper-score and binary RLVR on Qwen3-8B (see [Results](#results)). v0.1 runs (harness `0.1.0`) and v0.2 runs must not be mixed in one table; `pullgym report` warns when they are.
+> **Status: v0.2.0.** The components below all work: 16 experiment families across five tiers, the scorer, the Harbor exporter, the fast runner, the reporting tool, and the multi-turn RLVR pipeline (rollouts, Dr. GRPO trainer, evaluation, analysis). Every family's reference analysis is verified calibrated. The headline result is a controlled comparison of proper-score and binary RLVR on Qwen3-8B (see [Results](#results)). v0.1 runs (harness `0.1.0`) and v0.2 runs must not be mixed in one table; `pullgym report` warns when they are.
 
 ## Why
 
@@ -79,7 +79,7 @@ An answer that is missing or malformed is scored as if the agent had reported th
 
 | Level | Metric | What it tells you |
 |---|---|---|
-| Per episode (the reward) | A clipped log score: the log density of the reported distribution at the true value, in units of the reference analysis's σ, shifted so that a calibrated Gaussian as sharp as the reference averages 0, and clipped to [−20, +5] | A proper scoring rule: the expected reward is highest when the reported distribution matches the agent's actual belief. An overconfident miss costs about pull²/2, so error bars 10× too small average about −12, while error bars 10× too large average about −1.8. |
+| Per episode (the reward) | A clipped log score: the log density of the reported distribution at the true value, in units of the reference analysis's σ, shifted so that a calibrated Gaussian as sharp as the reference averages 0, and clipped to [−20, +5] | Proper on the distributions that five quantiles can represent: among those, the expected reward is highest for the one that matches the agent's belief, and for any other belief it is highest for the closest one in KL divergence (see the clipping note below the table). An overconfident miss costs about pull²/2, so error bars 10× too small average about −12, while error bars 10× too large average about −1.8. |
 | Per episode (secondary) | `pinball_skill`: `1 − L / L₀`, with `L` the mean quantile (pinball) loss in reference-σ units and `L₀ ≈ 0.200` its expected value for a calibrated Gaussian as sharp as the reference | Also proper, but lenient on overconfidence, because its penalty grows only linearly with the miss. Reported for comparison, not used as the reward. |
 | Per family | Coverage of the 68% (`q16`–`q84`) and 95% (`q025`–`q975`) intervals | The headline numbers: 68% and 95% when calibrated. |
 | Per family | Pull = (`q50` − truth) / σ, with σ taken from the half-interval on the truth's side. Reported: mean, RMS and a robust width (half the 16–84 percentile range of the pulls) | The numbers physicists read: mean 0 and width 1 when calibrated. The robust width is reported alongside the RMS because a single wildly overconfident episode dominates the RMS. |
@@ -226,7 +226,7 @@ How the question is asked changes the answers, so results are always reported pe
 
 ## Results
 
-All v0.2 results use harness `0.2.0.dev0`. The agent-visible harness of the `0.2.0` release is identical: prompts, observations, the status footer, the families and the scorer have not changed since. Full write-ups: [docs/RLVR_RESULTS.md](docs/RLVR_RESULTS.md) (training) and [docs/FRONTIER_RESULTS.md](docs/FRONTIER_RESULTS.md) (frontier models).
+All v0.2 results use harness `0.2.0.dev0`. The agent-visible harness of the `0.2.0` release is identical: prompts, observations, the status footer, the families and the scorer have not changed since, and `pullgym report` treats the two versions as one harness. Full write-ups: [docs/RLVR_RESULTS.md](docs/RLVR_RESULTS.md) (training) and [docs/FRONTIER_RESULTS.md](docs/FRONTIER_RESULTS.md) (frontier models).
 
 ### Proper-score RLVR vs binary RLVR (Qwen3-8B, multi-turn, 3 training seeds per arm)
 
@@ -257,15 +257,15 @@ Findings:
 1. **`log_score` beats `binary` on every set, held-out families included.**
    * Task-paired `rew_all`: +7.8 [+6.9, +8.8] ID, +5.4 [+4.7, +6.2] held-out v0.1, +3.9 [+3.1, +4.7] Tier 5. The neutral prompt agrees (+4.8 and +4.4).
    * The 10% trimmed differences agree, so a few −20 episodes don't drive the result.
-   * Across training seeds, an exact permutation test gives p = 0.05 (ID, Tier 5) and 0.10 (v0.1); 0.05 is the smallest possible with 3 vs 3 runs.
+   * Across training seeds, an exact one-sided permutation test gives p = 0.05 (ID, Tier 5) and 0.10 (v0.1); 0.05 is the smallest possible with 3 vs 3 runs (0.10 two-sided).
 2. **Binary RLVR teaches validity and point accuracy, and breaks the intervals.**
    * Its 68% coverage falls to 27% ID and 10% on held-out v0.1.
    * In the last 50 steps, 46–71% of its groups have zero reward spread, which leaves no gradient.
-3. **Binary RLVR also teaches the model to fabricate data.**
+3. **Binary RLVR keeps the base model's habit of fabricating data; the log score removes it.**
    * In 46% of `binary`'s valid ID answers and 54% of held-out ones, the answer code says it simulates or invents the data. The typical sequence: a guessed filename raises `FileNotFoundError`, then the model simulates the data and writes quantiles.
-   * For comparison: `log_score` 3% / 12%, base 26% / 34%. Hand-checked hits were all real fabrications. The regex only catches commented cases, so these are lower bounds.
-   * Binary reward pays for any valid answer, so inventing the data pays. The scorer can't see it; only the code shows it (`scripts/phase5_code_audit.py`).
-4. **One of the three `log_score` seeds learned a data-independent shortcut.**
+   * For comparison: `log_score` 3% / 12%, base 26% / 34%. The base model already fabricates; binary training raises the rate on the training families and v0.1 and lowers it on Tier 5 (57% → 49%), while log-score training cuts it everywhere. Hand-checked hits were all real fabrications. The regex only catches commented cases, so these are lower bounds.
+   * Under the binary reward, an answer built on invented data earns the same as an honest analysis whose median misses, and both beat a crash. Under the log score, an invented narrow answer that misses by many σ earns far less than an honest wide one. The scorer can't see fabrication; only the code shows it (`scripts/phase5_code_audit.py`).
+4. **One of the three `log_score` seeds gave up on the analysis.** Its wide, data-independent answers are calibrated but uninformative, which a proper score charges little for; we count them separately because they show no analysis skill.
    * Seed 1 gives the same answer on 3 or more different tasks of a family in 49–84% of its valid answers. For example, `[8.5, 9.0, 9.81, 10.6, 12.0]` on every `outliers` task: the textbook g with a wide guessed interval.
    * It also inflates `line_fit` widths about 58×.
    * Seeds 0 and 2 do this in under 10% of answers.
@@ -280,12 +280,19 @@ Findings:
    * Without fabricated or constant answers, its 68% coverage is 54% on `outliers`, 35% on `datasheet_metrology`, 37% on `unmodeled_drift` and 32% on `look_elsewhere`. Frontier agents and the reference sit near 68%.
    * On `datasheet_metrology` it almost never applies the rectangular-limit convention (÷√3 appears in under 1% of answers). Its coverage there comes from using the sample SD as the error bar.
 
-7. **The secret `test` split reproduces all of this.**
+7. **The secret `test` split reproduces the main comparisons, with one exception.**
    * Setup: the 8 held-out families × 25 secret-hashed tasks × 2 draws, calibrated prompt, all 7 models, 2,800 episodes.
    * Task-paired `log_score` − `binary`: +6.2 [+5.3, +7.1] on v0.1 and +4.4 [+3.5, +5.4] on Tier 5. Seed-level p = 0.10 and 0.05, the same as on dev.
    * Against base, `rew_all` is again −4.2 on v0.1 and a tie on Tier 5 (−0.2 [−1.2, +0.7]).
    * The strict re-test still has `log_score` ahead of `binary` (+2.3, +2.7) and of base (+1.9, +4.7), all CIs excluding 0.
    * The code audit shows the same seed pattern as on dev.
+   * The exception: on tasks both models answered, `log_score`'s lead over base on v0.1 shrinks from +3.7 on dev to +0.2 [−1.5, +1.8]. On Tier 5 it stays clear (+9.0).
+8. **The trained model still scores below an answer that ignores the data.**
+   * The generator-prior answer (the prior quantiles of the target, which the leaderboard also uses as its fallback before the −1 penalty) scores −3.37 on ID, −2.36 on v0.1 and −2.21 on Tier 5. It ignores the data but knows the generator's prior, which agents are not shown, so it is a reference point, not an agent baseline.
+   * `log_score` ties it on the training families (−0.30 [−0.94, +0.30]) and falls below it on held-out v0.1 (−7.5 [−8.4, −6.6]) and Tier 5 (−3.9 [−4.6, −3.2]); every seed's CI excludes 0, and the test split agrees (−7.3, −3.2).
+   * Widening every valid answer about its median does not close the gap (even 10× leaves −6.3 and −4.2), so many held-out medians are wrong, not just overconfident.
+   * Training was short: every `log_score` seed's training reward was still rising at step 150 (+0.3 to +0.6 between steps 101–125 and 126–150), while `binary` had flattened.
+   * So the proper score is necessary but not yet sufficient. Reproduce with `python scripts/phase5_reference_ladder.py`.
 
 Limitations:
 * One base model (Qwen3-8B, 4-bit), 150 steps per run, 3 seeds per arm.
@@ -299,6 +306,7 @@ Reproduce:
 * Tables: `python scripts/phase5_analysis.py`
 * Figures: `python scripts/phase5_figure.py`
 * Code audit: `python scripts/phase5_code_audit.py`
+* Generator-prior gap, widening and Tier-5 ladder: `python scripts/phase5_reference_ladder.py`
 * Runbook: [docs/PHASE5_RUNBOOK.md](docs/PHASE5_RUNBOOK.md)
 
 ### Frontier ceiling: Tier 5, `tools` mode, 20 turns, dev seeds 0–24
