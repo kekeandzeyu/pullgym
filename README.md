@@ -280,9 +280,19 @@ Findings:
    * Without fabricated or constant answers, its 68% coverage is 54% on `outliers`, 35% on `datasheet_metrology`, 37% on `unmodeled_drift` and 32% on `look_elsewhere`. Frontier agents and the reference sit near 68%.
    * On `datasheet_metrology` it almost never applies the rectangular-limit convention (÷√3 appears in under 1% of answers). Its coverage there comes from using the sample SD as the error bar.
 
+7. **The secret `test` split reproduces all of this.**
+   * Setup: the 8 held-out families × 25 secret-hashed tasks × 2 draws, calibrated prompt, all 7 models, 2,800 episodes.
+   * Task-paired `log_score` − `binary`: +6.2 [+5.3, +7.1] on v0.1 and +4.4 [+3.5, +5.4] on Tier 5. Seed-level p = 0.10 and 0.05, the same as on dev.
+   * Against base, `rew_all` is again −4.2 on v0.1 and a tie on Tier 5 (−0.2 [−1.2, +0.7]).
+   * The strict re-test still has `log_score` ahead of `binary` (+2.3, +2.7) and of base (+1.9, +4.7), all CIs excluding 0.
+   * The code audit shows the same seed pattern as on dev.
+
 Limitations:
 * One base model (Qwen3-8B, 4-bit), 150 steps per run, 3 seeds per arm.
 * **KL spikes:** 4 of the 900 logged training steps had a k3-KL spike (up to 10¹³), from a single token whose log-probability fell far below the reference's. Gradient clipping bounded those updates, and reward and validity show no effect.
+* **The test split ran in a rebuilt environment** (same vLLM 0.34, a different VM).
+  * **Parity check:** a re-run of one stored dev draw for base, `binary` s0 and `log_score` s0 under both prompts matches the stored results. In 5 of 6 cells the paired `rew_all` CI includes 0, but the re-run averages about 0.6 nats better, in the same direction for all three models. Between-arm comparisons are unaffected; absolute test numbers may read slightly better than dev.
+  * **Tool timeouts:** a few remain (at most 3.5% of episodes). Dropping every task with any timeout leaves the results unchanged.
 * The frontier numbers below use a different harness (tools mode, 20 turns) and are a ceiling, not a head-to-head comparison.
 
 Reproduce:

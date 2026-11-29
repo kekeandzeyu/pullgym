@@ -331,7 +331,7 @@ Reproduce:
 * **One base model**, Qwen3-8B 4-bit. Each run has 150 steps and sees about 600 distinct tasks.
 * **Seeds:** with 3 seeds per arm, the seed-level test cannot go below p = 0.05.
 * **Harnesses differ:** the frontier models (Phase 4) used 20 turns in tools mode, while these runs use 4 turns in code mode. The frontier numbers are a reference ceiling, not a head-to-head comparison.
-* **Test split:** see §7.6.
+* **Test split:** evaluated in §7.6. Every dev conclusion reproduces.
 * **KL spikes:** 4 of the 900 logged training steps had a mean k3 KL above 1.
   * The steps: binary seed 1 steps 43 and 136, binary seed 2 step 37, log_score seed 0 step 38 (1.3 × 10¹³).
   * The k3 estimator e^d − d − 1 explodes when one sampled token's log-probability under the policy falls about 30 nats below the reference's.
@@ -371,6 +371,41 @@ Share of valid answers flagged (calibrated prompt):
 * At the seed level the evidence weakens, from p = 0.05–0.10 to 0.10–0.20, because seed 1 collapses once its constant answers count as invalid.
 * The conclusion "log score beats binary, held-out families included" holds at the task level. With 3 seeds per arm, one degenerate seed is enough to weaken it at the seed level.
 
+
+### 7.6 Secret `test` split
+
+**Setup:**
+* The 8 held-out families × 25 tasks from the secret-hashed `test` split, 2 draws, calibrated prompt.
+* All 7 models (base plus 3 seeds per arm): 2,800 episodes.
+* The same harness and analysis as dev (`scripts/phase5_eval.py --sets test`).
+* The run used a freshly built A100 environment with the same vLLM 0.34 and `vllm-bnb-plugin`.
+
+| Set | base: valid / cov68 / `rew_all` | binary | log_score |
+|---|---|---|---|
+| Held-out v0.1 | 35% / 43% / −5.53 | 95% / 8% / −15.93 | 90% / 26% / −9.71 |
+| Held-out Tier 5 | 18% / 14% / −5.12 | 95% / 36% / −9.78 | 94% / 46% / −5.37 |
+
+| Set | log_score − binary, `rew_all` | log_score − binary, `rl_reward` | seed perm p | log_score − base, `rew_all` | log_score − base, `rl_reward` |
+|---|---|---|---|---|---|
+| Held-out v0.1 | +6.22 [+5.26, +7.15] | +2.16 [+1.76, +2.57] | 0.10 | −4.19 [−5.15, −3.26] | +2.99 [+2.47, +3.53] |
+| Held-out Tier 5 | +4.42 [+3.47, +5.36] | +1.96 [+1.49, +2.43] | 0.05 | −0.25 [−1.17, +0.68] | +6.84 [+6.41, +7.28] |
+
+**Robustness checks:**
+* **Strict re-test** (fabricated or constant answers scored −12):
+  * `log_score` − `binary` is +2.30 [+1.89, +2.72] on v0.1 and +2.69 [+2.29, +3.09] on Tier 5, with seed p = 0.10 for both.
+  * `log_score` − base is +1.92 and +4.71.
+* **Code audit:** fabricated-or-constant shares are 0.6–4% for `log_score` seed 0, 85–86% for `log_score` seed 1, 82–92% for `binary` seeds 0–1, and 15–26% for `binary` seed 2.
+
+**Every dev conclusion reproduces on the test split**, with effect sizes within the dev CIs (dev: +5.4 and +3.9 against `binary`; −3.4 and −0.7 against base).
+
+**Environment checks:**
+* **CPU contention:**
+  * The VM container is limited to 10 CPUs. At the default 64 concurrent episodes, base-model Python hit the 15 s tool timeout in 13–28% of episodes, which never happened in the stored Phase 5 runs. Those runs were discarded and rerun at concurrency 16.
+  * A few timeouts remain, at most 3.5% of episodes and mostly `log_score` seeds 0 and 2 (dev: at most 1%). Dropping the 18 tasks with any timeout changes nothing: `log_score` − `binary` is +6.61 / +4.47, and `log_score` − base is −3.84 / −0.37.
+* **Parity with the stored Phase 5 run:**
+  * One stored dev draw was re-run for base, `binary` s0 and `log_score` s0 under both prompts, on the same tasks with the same sampling seed. Validity changes are not significant (McNemar p ≥ 0.08).
+  * In 5 of 6 cells the paired `rew_all` CI includes 0. The sixth, `binary` s0 on the calibrated prompt, is +1.10 [+0.06, +2.13].
+  * Across the 6 cells the re-run averages +0.6 nats, in the same direction for every model. Between-arm comparisons are unaffected, but absolute test-split rewards may be slightly more favourable than dev.
 
 
 ## Round 2 (v0.1) Audits & Code-Level Verification (`docs/ROADMAP.md` §3)
