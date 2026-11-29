@@ -191,6 +191,13 @@ def test_report_formats_and_harness_warning(tmp_path):
     trial = next(jobs.rglob("a0"))
     (trial / "result.json").write_text(json.dumps({"harness_version": "0.2.0"}))
     assert "WARNING: trials span several harness versions" in report(jobs, truth_bins=1)
+    # 0.2.0.dev0 and 0.2.0 share one agent-visible harness, so they do not warn.
+    (trial / "result.json").write_text(json.dumps({"harness_version": "0.2.0.dev0"}))
+    for t in [*jobs.rglob("a[1-9]"), *jobs.rglob("b[0-9]")]:
+        (t / "result.json").write_text(json.dumps({"harness_version": "0.2.0"}))
+    js = json.loads(report(jobs, truth_bins=1, fmt="json"))
+    assert js["harness_versions"] == ["0.2.0", "0.2.0.dev0"]
+    assert not any("harness versions" in w for w in js["warnings"])
     with pytest.raises(ValueError):
         report(jobs, baseline="no-such-model")
 

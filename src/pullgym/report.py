@@ -28,6 +28,11 @@ from pathlib import Path
 
 from pullgym.stats import clip_pinball, coverage_by_truth, mcnemar, paired_difference, summarize
 
+# Harness versions whose agent-visible harness is identical (prompts, observations,
+# status footer, families, scorer), so trials may share one leaderboard. 0.2.0 only
+# bumped the package version after 0.2.0.dev0.
+HARNESS_ALIASES = {"0.2.0.dev0": "0.2.0"}
+
 FORMATS = ("text", "md", "latex", "json")
 TASK_KEY = ("family", "split", "variant", "task", "quantity")
 
@@ -343,7 +348,7 @@ def report(
 
     versions = sorted({r["harness_version"] for r in rows})
     warnings = []
-    if len(versions) > 1:
+    if len({HARNESS_ALIASES.get(v, v) for v in versions}) > 1:
         warnings.append(
             "WARNING: trials span several harness versions ("
             + ", ".join(versions)
