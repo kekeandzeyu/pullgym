@@ -14,6 +14,7 @@ bootstrap (10k, fixed seed) runs over tasks.
 from __future__ import annotations
 
 import argparse
+import itertools
 import re
 import statistics as st
 from collections import defaultdict
@@ -33,6 +34,27 @@ GROUPS = {
 }
 TIER1 = ("line_fit", "weighted_mean", "counting_rate")
 PAIRS = [("log_score", "binary"), ("log_score", "base"), ("binary", "base")]
+
+
+def rl_reward(r: dict) -> float:
+    """The reward the policy was trained on: invalid -12, valid clipped below at -10.
+
+    Unlike the leaderboard `rew_all`, an invalid answer is never better than a
+    valid one here, so this metric does not reward abstaining."""
+    return max(-10.0, r["reward"]) if r["valid"] else -12.0
+
+
+def seed_permutation_p(a: list[float], b: list[float]) -> float:
+    """Exact one-sided permutation p-value that mean(a) > mean(b), over training
+    seeds (3 vs 3 gives 20 splits, so the smallest possible p is 0.05)."""
+    pool = a + b
+    obs = np.mean(a) - np.mean(b)
+    n = len(pool)
+    diffs = []
+    for c in itertools.combinations(range(n), len(a)):
+        rest = [i for i in range(n) if i not in c]
+        diffs.append(np.mean([pool[i] for i in c]) - np.mean([pool[i] for i in rest]))
+    return float(np.mean([d >= obs - 1e-12 for d in diffs]))
 
 
 def arm_of(model: str) -> tuple[str, str]:
@@ -106,6 +128,7 @@ def main() -> int:
                     continue
                 for metric, fn in (
                     ("rew_all", lambda rs: np.mean([r["reward"] for r in rs])),
+                    ("rl_reward", lambda rs: np.mean([rl_reward(r) for r in rs])),
                     ("valid", lambda rs: np.mean([r["valid"] for r in rs])),
                 ):
                     d = paired_difference([fn(per_task[k][a]) for k in keys],
@@ -113,22 +136,61 @@ def main() -> int:
                     pct = metric == "valid"
                     lines.append([f"{a} - {b}", metric, str(d["n"]), _f(d["mean"], pct),
                                   f"[{_f(d['ci_lo'], pct)}, {_f(d['ci_hi'], pct)}]"])
+            # Valid-only pairing: tasks where both arms produced at least one valid answer
+            # (selection-biased towards tasks the weaker arm can do; read with rew_all).
+            vt = defaultdict(lambda: defaultdict(list))
+            for r in g:
+                if r["valid"]:
+                    vt[(r["family"], r["task"])][r["arm"]].append(r["reward"])
+            for a, b in PAIRS:
+                keys = [k for k, v in vt.items() if a in v and b in v]
+                if len(keys) < 2:
+                    continue
+                d = paired_difference([np.mean(vt[k][a]) for k in keys], [np.mean(vt[k][b]) for k in keys])
+                lines.append([f"{a} - {b}", "rew_v (both valid)", str(d["n"]), _f(d["mean"]),
+                              f"[{_f(d['ci_lo'])}, {_f(d['ci_hi'])}]"])
             if lines:
                 print()
                 print(table(["pair", "metric", "tasks", "mean diff", "95% CI"], lines, args.format))
+            # Seed level: each training seed is one unit (the strictest test of the arm effect).
+            lines = []
+            for metric, fn in (("rew_all", lambda r: r["reward"]), ("rl_reward", rl_reward)):
+                means = defaultdict(dict)
+                for r in g:
+                    means[r["arm"]].setdefault(r["train_seed"], []).append(fn(r))
+                m = {a: [float(np.mean(v)) for _, v in sorted(d.items())] for a, d in means.items()}
+                if "log_score" in m and "binary" in m and len(m["log_score"]) >= 2:
+                    lines.append([metric, " ".join(_f(v) for v in m.get("base", [])),
+                                  " ".join(_f(v) for v in m["binary"]), " ".join(_f(v) for v in m["log_score"]),
+                                  f"{seed_permutation_p(m['log_score'], m['binary']):.3f}"])
+            if lines:
+                print()
+                print(table(["metric", "base", "binary seeds", "log_score seeds", "perm p (log > bin)"],
+                            lines, args.format))
+            if fams == OOD_V02_FAMILIES:
+                lines = []
+                for fam in fams:
+                    cells = [fam]
+                    for arm in ("base", "binary", "log_score"):
+                        s = summarize([r for r in g if r["family"] == fam and r["arm"] == arm])
+                        cells.append(f"{_f(s['valid_rate'], True)} / {_f(s.get('cov68'), True)} / {_f(s.get('reward_valid_mean'), nd=1)}")
+                    lines.append(cells)
+                print()
+                print(table(["family (valid / cov68 / rew_v)", "base", "binary", "log_score"], lines, args.format))
             print()
         # Width-inflation audit on ID Tier 1.
         t1 = [r for r in rows if r["family"] in TIER1]
         if t1:
             lines = []
-            for arm in sorted({r["arm"] for r in t1}):
-                cells = [arm]
+            for model in sorted({r["model"] for r in t1}):
+                cells = [model]
                 for fam in TIER1:
-                    s = summarize([r for r in t1 if r["arm"] == arm and r["family"] == fam])
-                    cells.append(_f(s.get("sharpness_gmean"), nd=2))
+                    sh = [r["sharpness"] for r in t1 if r["model"] == model and r["family"] == fam
+                          and r["valid"] and r["sharpness"] > 0]
+                    cells.append(" / ".join(f"{v:.2f}" for v in np.percentile(sh, [10, 50, 90])) if sh else "-")
                 lines.append(cells)
-            print("### Tier-1 geometric-mean sharpness (should stay near 1.00)\n")
-            print(table(["arm", *TIER1], lines, args.format))
+            print("### Tier-1 sharpness p10 / median / p90 per model (should stay near 1.00)\n")
+            print(table(["model", *TIER1], lines, args.format))
     return 0
 
 

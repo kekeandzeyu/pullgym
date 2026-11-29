@@ -52,7 +52,16 @@
    * **Held-out `test` split:** the anchor models reproduce their dev results. One Haiku answer was a ×1000 unit error on `datasheet_metrology`, the only one in about 350 valid frontier `datasheet_metrology` answers.
    * **`code` mode is unusable for tool-native reasoning models:** code ends up in the reasoning field, as pseudo tool-call markup, or as empty content. Frontier runs must use `tools` mode.
    * **Implication:** the frontier-separating benchmark needs harder traps (v0.3). Tier 5 remains the small-model and RLVR target.
-3. **Phase 5, multi-turn execution-feedback GRPO (next; the main result of v0.2).** A controlled comparison of `base-mt`, `binary-mt` and `log_score-mt`, with 3 training seeds per trained arm.
+3. **Phase 5, multi-turn execution-feedback GRPO: done** ([RLVR_RESULTS §7](RLVR_RESULTS.md)). Results:
+   * **Validity:** held-out validity rises from 23–41% (base) to 92–95% for both trained arms.
+   * **`log_score` beats `binary` everywhere**, task-paired with every CI excluding zero:
+     * +7.8 on the training families, +5.4 on OOD v0.1, +3.9 on Tier 5.
+     * Seed-level permutation p = 0.05 on the training families and Tier 5, and 0.10 on OOD v0.1.
+   * **Binary breaks the intervals:** 68% coverage falls to 27% on the training families and 10% on OOD v0.1, with 46–71% zero-spread groups in its last 50 steps.
+   * **Against base it depends on the metric:** `log_score` is better under the training reward and on tasks both answer, but not under the leaderboard fallback score on OOD v0.1, because base mostly fails to answer and so gets the safe −3.5 fallback.
+   * **Width audit:** one `log_score` seed inflates `line_fit` widths about 58×.
+
+   Design as run: A controlled comparison of `base-mt`, `binary-mt` and `log_score-mt`, with 3 training seeds per trained arm.
    * **Question:** does proper-score training on the 8 training families carry over to the held-out families, especially the unprompted Tier-5 diagnostics? The 8B models fail those, while frontier agents are oracle-level on them.
    * **One harness:** training rollouts and evaluation both run the exact `run-fast --tool-mode code` loop, with 4 turns and observations truncated to the head 400 and tail 800 characters. Both talk to the same vLLM server and chat template.
    * **Training tokens:** the server's token ids are used directly, with a prefix check before every turn and `action_mask = 0` on observation tokens.

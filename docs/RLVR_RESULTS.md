@@ -221,6 +221,108 @@ The calibrated reference scores about 0 on these families, and a frontier model'
 - This is the headroom Tier 5 was built for. The v0.2 frontier matrix (Phase 4) will show whether larger models detect unannounced glitches and drift, and the Phase 5 arms will be evaluated on these families as `OOD_V02`.
 
 
+## 7. Phase 5: Multi-Turn GRPO, 3 Seeds per Arm (harness `0.2.0.dev0`)
+
+### 7.1 Setup
+
+**Training.** Qwen3-8B (4-bit, LoRA rank 32), with 150 steps per run. Each step has 4 tasks × 8 rollouts, drawn from the 8 training families (seeds ≥ 100,000). Each reward arm is trained with 3 seeds.
+
+* **Rollouts:** they use the exact `pullgym run-fast --tool-mode code` loop.
+  * 4 turns of at most 1,280 tokens each.
+  * STDOUT and STDERR cut to their first 400 and last 800 characters.
+  * A schema-only `answer_status` after every turn.
+* **Model server:** vLLM, with a chat template that keeps assistant history prefix-consistent, so the model is trained on exactly the tokens it saw.
+* **Loss:** Dr. GRPO.
+  * Advantages are mean-centred and std-scaled within each group, so both arms train at the same advantage scale.
+  * Token losses are summed and divided by a constant.
+  * KL coefficient 0.01, learning rate 5e-5.
+* **Arms:** the only difference is the reward.
+  * `binary`: +1 if |q50 − truth| ≤ σ_ref, otherwise 0. An invalid answer gets −1.
+  * `log_score`: the clipped log score, with floor −10. An invalid answer gets −12.
+* **Hardware and time:** two A100-40GB. Training took 33 GPU-hours (3.9–7.8 h per run), and evaluation 4.5 h.
+
+**Evaluation.** Plain `run-fast` against the same server, with the training harness, temperature 0.7 and dev seeds.
+* 8 training families × 15 tasks, 2 draws (calibrated prompt).
+* 8 held-out families × 25 tasks, 4 draws each, on both the calibrated and the neutral prompt: v0.1 OOD (`errors_xy`, `correlated_norm`, `dead_time`, `no_signal`) and Tier 5.
+* 12,880 scored episodes in total, with 0 infrastructure failures.
+
+Reproduce the tables with `python scripts/phase5_analysis.py`.
+
+**Statistics.**
+* **Pairing:** each arm's score on a task is its mean over 3 seeds × all draws. The bootstrap resamples tasks.
+* **Seed-level test:** an exact permutation test over the 6 training runs. With 3 vs 3 runs, the smallest possible p is 0.05.
+* **Metrics:**
+  * `rew_all` is the leaderboard score. An invalid answer scores the prior fallback minus 1, about −3.5.
+  * `rl_reward` is the training objective. An invalid answer scores −12, and valid answers are clipped at −10.
+
+### 7.2 Results (calibrated prompt; the neutral prompt agrees, see the tables)
+
+**Arm summaries, all seeds pooled** (each cell: valid / cov68 / mean `rew_all`):
+
+| Set | base | binary-mt | log_score-mt |
+|---|---|---|---|
+| ID (8 training families) | 29% / 4% / −8.34 | 99% / 27% / −11.48 | 97% / 52% / **−3.67** |
+| OOD v0.1 (4 families) | 41% / 35% / −6.45 | 95% / 10% / −15.30 | 92% / 25% / −9.85 |
+| OOD Tier 5 (4 families) | 23% / 20% / −5.42 | 93% / 33% / −10.05 | 92% / 45% / −6.13 |
+
+**`log_score` − `binary`, paired by task** (mean difference [95% bootstrap CI]):
+
+| Set | `rew_all` | `rl_reward` | `rew_v`, both arms valid | seed permutation p |
+|---|---|---|---|---|
+| ID | **+7.82 [+6.86, +8.77]** | +3.42 [+2.96, +3.89] | +7.89 [+6.94, +8.90] | **0.05** |
+| OOD v0.1 | **+5.45 [+4.72, +6.16]** | +1.82 [+1.51, +2.12] | +5.49 [+4.80, +6.17] | 0.10 |
+| OOD Tier 5 | **+3.92 [+3.12, +4.72]** | +1.60 [+1.21, +1.98] | +4.19 [+3.34, +5.02] | **0.05** |
+| OOD v0.1, neutral prompt | +4.83 [+3.92, +5.73] | +1.97 [+1.63, +2.32] | +5.27 [+4.36, +6.20] | 0.10 |
+| OOD Tier 5, neutral prompt | +4.37 [+3.55, +5.20] | +2.00 [+1.63, +2.37] | +4.59 [+3.71, +5.49] | **0.05** |
+
+* On ID and Tier 5, every `log_score` seed beats every `binary` seed, on both prompts.
+* On OOD v0.1, the best `binary` seed (seed 2: −10.87) edges out the worst `log_score` seed (seed 1: −11.24). That is why p = 0.10 there.
+
+**Tier 5 per family** (valid / cov68 / `rew_v`, calibrated prompt; the frontier/oracle level is about 68% cov68):
+
+| Family | base | binary-mt | log_score-mt |
+|---|---|---|---|
+| `outliers` | 22% / 59% / −5.0 | 100% / 73% / −5.1 | 100% / **69%** / −3.6 |
+| `look_elsewhere` | 8% / 12% / −16.8 | 84% / 11% / −13.6 | 86% / 30% / −9.6 |
+| `datasheet_metrology` | 39% / 0% / −19.5 | 96% / 7% / −16.2 | 87% / **39%** / −7.5 |
+| `unmodeled_drift` | 22% / 18% / −9.7 | 91% / 36% / −8.0 | 95% / **40%** / −5.4 |
+
+### 7.3 Findings
+
+1. **Multi-turn execution feedback removes the validity confound.** Held-out validity rises from 23–41% (base) to 92–95% for both trained arms. Phase 2's single-turn checkpoints reached only 53–67%. Nearly every task is now a paired comparison.
+2. **The proper score beats the binary reward everywhere, on held-out families included.**
+   * The task-paired CIs exclude zero on ID, OOD v0.1 and Tier 5, under both prompts and under every metric.
+   * At the seed level the effect is as strong as 3 vs 3 runs can show on ID and Tier 5 (p = 0.05). On OOD v0.1 it is p = 0.10.
+   * This replaces Round 2's single-draw, single-seed OOD claim, which was not significant (§5–6).
+3. **Binary RLVR teaches validity and point accuracy, but breaks the intervals.**
+   * `binary` collapses 68% coverage to 27% ID and 10% on OOD v0.1, with intervals that are confidently wrong.
+   * In the last 50 training steps, 46–71% of `binary`'s groups had zero reward spread (91–141 of 200), against 1–25% for `log_score` (2–49 of 200). This is the Round 2 gradient starvation again.
+4. **Against the untrained base model, the answer depends on how invalid answers are scored.**
+   * On tasks where both answered, `log_score` is far better: +14.5 ID, +3.7 OOD v0.1, +6.5 Tier 5 in `rew_v`.
+   * Under `rl_reward` it is better everywhere: +8.32 ID, +2.89 OOD v0.1, +5.89 Tier 5 (all CIs exclude zero).
+   * Under the leaderboard `rew_all`, base wins on OOD v0.1 (−3.40 [−4.34, −2.50]) and ties on Tier 5 (−0.71 [−1.64, +0.24]).
+     * The reason: base fails to answer 59–77% of held-out tasks, and the −3.5 fallback for those beats the trained models' real but imperfect attempts on the same hard tasks.
+     * So training does not make answers worse. It makes the model attempt hard tasks it used to fail at.
+   * Report all three metrics side by side, never `rew_all` alone.
+5. **Tier 5 is learnable from the training families, partly.**
+   * `log_score` reaches oracle-level coverage on `outliers` (69%).
+   * It roughly doubles coverage on `datasheet_metrology` (0 → 39%) and `unmodeled_drift` (18 → 40%).
+   * It remains far below frontier models on `look_elsewhere` (30%) and the other two families.
+6. **Width-inflation audit: some seeds inflate widths on some families, not globally.**
+   * `weighted_mean` stays at median sharpness 1.00 for all `log_score` seeds.
+   * `log_score` seed 1 inflates `line_fit` intervals about 58× (median sharpness 58.5). That seed also has the widest Tier-5 intervals (geometric-mean sharpness 37.8) and the most zero-spread groups of any `log_score` run.
+   * Seeds 0 and 2 are 6–10× too wide on `counting_rate`. `binary` seed 2 shows the same factor there, which suggests a recurring modelling error rather than reward hacking.
+   * So the floor-clipped log score does leave a lazy-widening path open on some seeds. Lowering the floor, or adding a sharpness-aware proper score such as CRPS, is the obvious follow-up.
+   * Coverage stays below nominal everywhere (ID cov68 52%), so the models are, on balance, still overconfident.
+
+### 7.4 Limitations
+
+* **One base model**, Qwen3-8B 4-bit. Each run has 150 steps and sees about 600 distinct tasks.
+* **Seeds:** with 3 seeds per arm, the seed-level test cannot go below p = 0.05.
+* **Harnesses differ:** the frontier models (Phase 4) used 20 turns in tools mode, while these runs use 4 turns in code mode. The frontier numbers are a reference ceiling, not a head-to-head comparison.
+* **Dev seeds only.** The secret test split was not evaluated for the 8B arms.
+
+
 ## Mandatory Audits & Code-Level Verification (`docs/ROADMAP.md` §3)
 
 ### 1. Lazy Global Width-Inflation Audit: No Global Inflation at `KL = 0.076`
