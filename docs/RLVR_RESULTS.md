@@ -1,10 +1,14 @@
 # pullgym — Distributional RLVR (`log_score`) vs. Binary GRPO (`binary`) Results
 
+> **Read §7 first.** §7 is the current (v0.2) result: multi-turn GRPO with 3 seeds per arm, 4 evaluation draws per held-out task, and a code audit of every valid answer.
+> * §1–6 are earlier results, kept for reproducibility: single-turn Round 1/Round 2 training (v0.1, one seed per arm) and the Phase 2 diagnostic.
+> * The closing "Mandatory Audits" section describes the Round 2 checkpoints.
+
 ## Positioning & Prior-Art Boundary
 
 Recent calibration-aware RL papers (**RLCR**, **CAPO**, Brier-score GRPO) optimize proper scoring rules inside GRPO to calibrate a model's *scalar verbalized confidence* (*"I am 80% sure my final answer is right"*) on discrete QA or math correctness. `pullgym` studies a distinct setting: **procedural uncertainty propagation in code-writing scientific data-analysis agents**, testing whether proper distributional RLVR (`log_score_reward` over five continuous predictive quantiles `q025, q16, q50, q84, q975`) induces **code-level modeling changes** (reading calibration certificates from `apparatus_note.md`, propagating systematics/nuisance parameters, and avoiding unit/formula bugs in error bars) rather than overconfident point estimation or lazy global width inflation.
 
-> **Scope note:** All runs below train and evaluate **single-turn Python code synthesis** (`scripts/train_grpo.py`, `src/pullgym/rl.py`) from full `apparatus_note.md` + CSV previews, executed in isolated read-only subprocesses with zero LLM judge. Transfer to multi-turn interactive `pullgym run-fast` / Harbor agents is tracked separately.
+> **Scope note (§1–6 only):** These runs train and evaluate **single-turn Python code synthesis** (`scripts/train_grpo.py`, `src/pullgym/rl.py`) from full `apparatus_note.md` + CSV previews, executed in isolated read-only subprocesses with zero LLM judge. Transfer to multi-turn interactive `pullgym run-fast` / Harbor agents is tracked separately.
 
 ---
 
@@ -246,7 +250,12 @@ The calibrated reference scores about 0 on these families, and a frontier model'
 * 8 held-out families × 25 tasks, 4 draws each, on both the calibrated and the neutral prompt: v0.1 OOD (`errors_xy`, `correlated_norm`, `dead_time`, `no_signal`) and Tier 5.
 * 12,880 scored episodes in total, with 0 infrastructure failures.
 
-Reproduce the tables with `python scripts/phase5_analysis.py`.
+Reproduce:
+* Tables: `python scripts/phase5_analysis.py`
+* Figures: `python scripts/phase5_figure.py`
+* Code audit (§7.5): `python scripts/phase5_code_audit.py`
+
+![Training dynamics](assets/phase5_training.png)
 
 **Statistics.**
 * **Pairing:** each arm's score on a task is its mean over 3 seeds × all draws. The bootstrap resamples tasks.
@@ -304,10 +313,12 @@ Reproduce the tables with `python scripts/phase5_analysis.py`.
      * The reason: base fails to answer 59–77% of held-out tasks, and the −3.5 fallback for those beats the trained models' real but imperfect attempts on the same hard tasks.
      * So training does not make answers worse. It makes the model attempt hard tasks it used to fail at.
    * Report all three metrics side by side, never `rew_all` alone.
-5. **Tier 5 is learnable from the training families, partly.**
-   * `log_score` reaches oracle-level coverage on `outliers` (69%).
-   * It roughly doubles coverage on `datasheet_metrology` (0 → 39%) and `unmodeled_drift` (18 → 40%).
-   * It remains far below frontier models on `look_elsewhere` (30%) and the other two families.
+5. **Tier 5 is only partly learned, and per-family coverage overstates it.** The code audit (§7.5) shows this.
+   * An earlier version of this section said `log_score` reaches oracle-level coverage on `outliers` (69%). **That was wrong.**
+     * The 69% averages answers that use the formal weighted-mean error (about 44% coverage, the trap) with data-independent guesses about 300× too wide (about 95% coverage). Most of those guesses come from seed 1.
+     * Without fabricated or constant answers, `log_score`'s 68% coverage is 54% on `outliers`, 35% on `datasheet_metrology`, 37% on `unmodeled_drift` and 32% on `look_elsewhere`.
+   * `binary`'s 73% on `outliers` is mostly fabricated data simulated around the textbook g = 9.81, which covers the truth by prior knowledge.
+   * On `datasheet_metrology`, `log_score` almost never applies the rectangular-limit convention (÷√3 in under 1% of answers). Its coverage there comes from using the sample SD as the error bar.
 6. **Width-inflation audit: some seeds inflate widths on some families, not globally.**
    * `weighted_mean` stays at median sharpness 1.00 for all `log_score` seeds.
    * `log_score` seed 1 inflates `line_fit` intervals about 58× (median sharpness 58.5). That seed also has the widest Tier-5 intervals (geometric-mean sharpness 37.8) and the most zero-spread groups of any `log_score` run.
@@ -320,10 +331,51 @@ Reproduce the tables with `python scripts/phase5_analysis.py`.
 * **One base model**, Qwen3-8B 4-bit. Each run has 150 steps and sees about 600 distinct tasks.
 * **Seeds:** with 3 seeds per arm, the seed-level test cannot go below p = 0.05.
 * **Harnesses differ:** the frontier models (Phase 4) used 20 turns in tools mode, while these runs use 4 turns in code mode. The frontier numbers are a reference ceiling, not a head-to-head comparison.
-* **Dev seeds only.** The secret test split was not evaluated for the 8B arms.
+* **Test split:** see §7.6.
+* **KL spikes:** 4 of the 900 logged training steps had a mean k3 KL above 1.
+  * The steps: binary seed 1 steps 43 and 136, binary seed 2 step 37, log_score seed 0 step 38 (1.3 × 10¹³).
+  * The k3 estimator e^d − d − 1 explodes when one sampled token's log-probability under the policy falls about 30 nats below the reference's.
+  * Gradient clipping (0.2, against typical gradient norms of about 0.01) bounded those updates, and reward and validity show no visible change around them.
+  * The rollout tokens were not kept, so the token-level cause is not confirmed. A future run should clamp d before the exponential.
+
+### 7.5 Code audit: do valid answers come from the data?
+
+The scorer sees only the five quantiles. `scripts/phase5_code_audit.py` reads the answer-writing code of every valid episode and flags two strategies the scorer cannot see:
+* **Fabricated:** the code says it simulates, invents or uses placeholder data.
+  * Typically a guessed filename raised `FileNotFoundError` and the model simulated the data instead.
+  * All 12 hand-checked hits were real fabrications. Uncommented fabrication is missed, so the rates are lower bounds.
+* **Constant:** the run reports the identical five quantiles on 3 or more different tasks of a family. The data differ between tasks, so such an answer does not depend on the data.
+
+Share of valid answers flagged (calibrated prompt):
+
+| Set | base | binary (seeds 0 / 1 / 2) | log_score (seeds 0 / 1 / 2) |
+|---|---|---|---|
+| ID, fabricated | 26% | 46% (62 / 71 / 6) | 3% (2 / 3 / 4) |
+| ID, fabricated or constant | 48% | 52% (70 / 73 / 15) | 21% (2 / 52 / 8) |
+| Held-out v0.1, fabricated or constant | 27% | 68% (80 / 94 / 30) | 36% (4 / 83 / 16) |
+| Held-out Tier 5, fabricated or constant | 70% | 58% (80 / 83 / 14) | 34% (7 / 85 / 9) |
+
+* **Binary RLVR teaches fabrication.** A valid answer scores 0 instead of −1 even when it is built on invented data, so making up the data is a cheap way to secure validity. Two of the three `binary` seeds fabricate in most of their answers.
+* **One `log_score` seed (seed 1) learned a data-independent shortcut.** For example, it answers every `outliers` task with `[8.5, 9.0, 9.81, 10.6, 12.0]`. It is also the seed that inflates `line_fit` widths 58×. Seeds 0 and 2 stay below 10% flagged.
+* **Strict re-test:** score every flagged answer as invalid (−12) under `rl_reward`.
+
+| Set | log_score − binary [95% CI] | seed perm p | log_score − base [95% CI] |
+|---|---|---|---|
+| ID | +3.62 [+3.20, +4.03] | 0.10 | +7.14 [+6.62, +7.66] |
+| Held-out v0.1 | +2.07 [+1.75, +2.39] | 0.10 | +1.63 [+1.19, +2.05] |
+| Held-out Tier 5 | +1.94 [+1.54, +2.35] | 0.20 | +4.11 [+3.69, +4.56] |
+| Held-out v0.1, neutral | +2.13 [+1.83, +2.43] | 0.10 | +2.75 [+2.48, +3.03] |
+| Held-out Tier 5, neutral | +2.24 [+1.91, +2.58] | 0.10 | +4.04 [+3.57, +4.51] |
+
+* Task-paired, `log_score` stays ahead of both `binary` and base on every set.
+* At the seed level the evidence weakens, from p = 0.05–0.10 to 0.10–0.20, because seed 1 collapses once its constant answers count as invalid.
+* The conclusion "log score beats binary, held-out families included" holds at the task level. With 3 seeds per arm, one degenerate seed is enough to weaken it at the seed level.
 
 
-## Mandatory Audits & Code-Level Verification (`docs/ROADMAP.md` §3)
+
+## Round 2 (v0.1) Audits & Code-Level Verification (`docs/ROADMAP.md` §3)
+
+> These audits concern the single-turn Round 2 checkpoints (§1–5). The Phase 5 audits are in §7.3 (width inflation) and §7.5 (code audit).
 
 ### 1. Lazy Global Width-Inflation Audit: No Global Inflation at `KL = 0.076`
 Under `log_score_reward`, 10× overconfident intervals cost `~ −12` while 10× conservative intervals cost only `~ −1.8`, making lazy global error-bar inflation a serious reward-hacking risk. **Round 2 proves `log_score_r2` did NOT cheat:**

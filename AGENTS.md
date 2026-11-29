@@ -13,7 +13,12 @@
 - `src/pullgym/export.py` — Harbor `separate`-verifier exporter (`task.toml`, `instruction.md`, agent/verifier `Dockerfile`s, SHA-256 `heldout_seeds`).
 - `src/pullgym/runner.py` — Zero-Docker local/API multi-turn runner (`pullgym run-fast`), keeping `truth` and `ref_sigma` strictly in parent memory while mounting `data/` read-only and scrubbing secret env vars from subprocesses.
 - `src/pullgym/stats.py` & `src/pullgym/report.py` — Summary statistics, Wilson/SE intervals, degenerate-strategy `probe()`, and Harbor/`run-fast` leaderboard reporting (`pullgym report`).
-- `src/pullgym/rl.py` & `scripts/train_grpo.py` — RLVR prompt/dataset builders (`TRAIN_FAMILIES` vs. held-out `OOD_*_FAMILIES`), isolated Python execution sandbox, and controlled two-arm GRPO (`binary` vs. `log_score` via Unsloth + TRL + vLLM).
+- `src/pullgym/rl.py` & `scripts/train_grpo.py` — RLVR prompt/dataset builders (`TRAIN_FAMILIES` vs. held-out `OOD_*_FAMILIES`), isolated Python execution sandbox, and the legacy v0.1 single-turn two-arm GRPO (`binary` vs. `log_score` via Unsloth + TRL + vLLM).
+- `src/pullgym/rl_multiturn.py`, `src/pullgym/templates/qwen3_nothink_mt.jinja` & `scripts/train_grpo_mt.py` — v0.2 multi-turn RLVR.
+  - Rollouts run the exact `run-fast --tool-mode code` loop against a vLLM server (`scripts/phase5_serve.sh`).
+  - The chat template keeps the token stream prefix-consistent, and the trainer checks the prefix before every turn.
+  - The trainer is our own Dr. GRPO loop with group-normalised advantages, terminal rewards and a k3 KL term.
+- `scripts/phase5_eval.py`, `phase5_analysis.py`, `phase5_figure.py` & `phase5_code_audit.py` — Phase 5 evaluation (dev sets, plus the secret `test` set via `--secret-file`), task-paired tables with seed-level permutation tests, figures, and the answer-code audit (fabricated or data-independent answers, with a strict re-test). The runbook is `docs/PHASE5_RUNBOOK.md`.
 - `src/pullgym/cli.py` — CLI entrypoint (`pullgym list | export | calibrate | probe | report | run-fast`).
 
 ---
@@ -52,7 +57,7 @@ Every `Family` subclass in `src/pullgym/families/` must satisfy:
    - Build `(completion_ids, action_mask)` turn-by-turn (`action_mask = 1` strictly on assistant tokens, `0` on environment observation/header tokens — never naively re-tokenize concatenated strings without verifying token-boundary invariance).
    - Truncate per-turn `STDOUT`/`STDERR` in RL rollouts to `~1,200` chars (head `400` + tail `800` preserving Python exception lines) and use `loss_type="dr_grpo"` with terminal-only episode rewards across `base`, `binary`, and `log_score`.
    - For `Qwen3` models, avoid greedy `temperature=0.0` (causes comment loops; use `temperature=0.7, top_p=0.8, top_k=20, presence_penalty=1.0` with `enable_thinking=False` unless context budget is explicitly scaled). For `deepseek-reasoner`, pass `--max-tokens 32768` so CoT does not truncate before `tool_calls`.
-4. **Anti-hacking & confounding audits:** Always report `valid%`, valid-only metrics (`rew_v`, `cov68`, `cov95`, `sharpness`, `pinball_skill`), all-episode reward (`rew_all`), **ID Tier-1 sharpness** (`line_fit`, `weighted_mean`, `counting_rate ≈ 1.00` to rule out global width inflation), and seed-paired comparisons (`--paired`), and never mix trials from different `harness_version`s in one leaderboard table.
+4. **Anti-hacking & confounding audits:** Run `scripts/phase5_code_audit.py` (or equivalent) on every RL evaluation, because the scorer cannot see fabricated or data-independent answers. Always report `valid%`, valid-only metrics (`rew_v`, `cov68`, `cov95`, `sharpness`, `pinball_skill`), all-episode reward (`rew_all`), **ID Tier-1 sharpness** (`line_fit`, `weighted_mean`, `counting_rate ≈ 1.00` to rule out global width inflation), and seed-paired comparisons (`--paired`), and never mix trials from different `harness_version`s in one leaderboard table.
 5. **Double-blind safety:** Never commit author names, institutional emails, or anonymous-mirror URLs into tracked source/doc files.
 
 ---

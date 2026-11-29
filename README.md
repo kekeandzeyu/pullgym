@@ -8,7 +8,7 @@ The question it answers:
 
 > When an agent reports a 68% interval on a measured quantity, how often does the true value fall inside it? A calibrated analyst is right 68% of the time.
 
-> **Status: v0.1.0 released; v0.2.0 in development (`0.2.0.dev0`).** Sixteen experiment families across five tiers (Tier 5 is new in `0.2.0.dev0`), the scorer, the Harbor exporter, the fast runner and the reporting tool work, and every family's reference analysis is verified calibrated. Multi-turn commercial/open frontier baselines (`deepseek-flash` across `calibrated` and `neutral`, `kimi-k3.1-pro`, `qwen3.8-omni-flash`, `qwen/qwen3.8-27b`, and `nemotron-3-ultra-550b`) and controlled `Qwen3-8B` GRPO results (`log_score` vs. `binary` across two KL regimes, 1,600 evaluated episodes in [docs/RLVR_RESULTS.md](docs/RLVR_RESULTS.md)) are published below. The v0.1 results were produced with harness `0.1.0`. v0.2 changes the multi-turn runner's observations, so v0.1 and v0.2 runs must not be mixed in one table (`pullgym report` warns when they are). Interfaces may change before v0.2.
+> **Status: v0.2 (`0.2.0.dev0`, release pending).** The components below all work: 16 experiment families across five tiers, the scorer, the Harbor exporter, the fast runner, the reporting tool, and the multi-turn RLVR pipeline (rollouts, Dr. GRPO trainer, evaluation, analysis). Every family's reference analysis is verified calibrated. The headline result is a controlled comparison of proper-score and binary RLVR on Qwen3-8B (see [Results](#results)). v0.1 runs (harness `0.1.0`) and v0.2 runs must not be mixed in one table; `pullgym report` warns when they are.
 
 ## Why
 
@@ -26,7 +26,7 @@ pullgym scores the uncertainty itself, against a known truth, over many independ
 ## Quickstart
 
 ```bash
-git clone https://github.com/kekeandzeyu/pullgym && cd pullgym
+git clone <repository-url> pullgym && cd pullgym   # this repository's URL
 uv sync
 
 uv run pullgym list                      # the experiment families
@@ -172,7 +172,7 @@ Every family ships a reference analysis written by a human. Before any model is 
 | `look_elsewhere` | 67.7% | 94.2% | −0.06 | 0.97 | 1.01 |
 | `datasheet_metrology` | 66.1% | 94.0% | +0.01 | 1.00 | 1.03 |
 
-\* A fluctuation in this seed range: on 20,000 seeds, `counting_rate` gives 68.0% ± 0.3% and 95.1% ± 0.2%. Its reference is a Bayesian posterior whose coverage is essentially exact by construction.
+\* A fluctuation in this seed range: on 20,000 seeds (1,000,000–1,019,999), `counting_rate` gives 67.6% ± 0.3% and 94.8% ± 0.2%, with a robust pull width of 1.00. Its reference is a Bayesian posterior whose coverage is essentially exact by construction.
 
 The slow test suite (`pytest -m slow`) repeats this check with 400 seeds per family. `pullgym probe` confirms that in every family the reference analysis has a higher mean reward than any of these degenerate strategies:
 
@@ -224,14 +224,76 @@ Task instructions come in two variants, chosen at export (`--variant`):
 
 How the question is asked changes the answers, so results are always reported per variant.
 
-## Results & Roadmap
+## Results
 
-### v0.2 frontier matrix (Tier 5, `tools` mode, 20 turns, dev seeds 0–24)
+All v0.2 results use harness `0.2.0.dev0`. The agent-visible harness of the `0.2.0` release is identical: prompts, observations, the status footer, the families and the scorer have not changed since. Full write-ups: [docs/RLVR_RESULTS.md](docs/RLVR_RESULTS.md) (training) and [docs/FRONTIER_RESULTS.md](docs/FRONTIER_RESULTS.md) (frontier models).
 
-Full tables, methods and costs are in [docs/FRONTIER_RESULTS.md](docs/FRONTIER_RESULTS.md).
+### Proper-score RLVR vs binary RLVR (Qwen3-8B, multi-turn, 3 training seeds per arm)
 
-All models run under one harness (`0.2.0.dev0`), on the same seeds, seed-paired
-against the exact reference analysis.
+**Setup:**
+* **Model and training:** Qwen3-8B (4-bit, LoRA rank 32), 150 Dr. GRPO steps on the 8 training families.
+* **Harness:** rollouts use the exact `run-fast --tool-mode code` loop that evaluation uses: 4 turns, a schema-only `answer_status` after each turn, and observations cut to 1,200 characters.
+* **The two arms** differ only in the reward:
+  * `binary`: +1 if the median is within σ_ref of the truth, else 0, and −1 if invalid.
+  * `log_score`: the clipped log score, with floor −10, and −12 if invalid.
+* **Evaluation:**
+  * The 8 training families (ID): 15 tasks each, 2 draws.
+  * The 8 held-out families: the 4 v0.1 OOD families, plus Tier 5. 25 tasks each, 4 draws, under both prompts.
+  * 12,880 scored episodes in total.
+* **Statistics:** each arm's score on a task is its mean over seeds and draws, and the bootstrap resamples tasks.
+
+![Training dynamics](docs/assets/phase5_training.png)
+
+| Set (calibrated prompt) | base: valid / cov68 / `rew_all` | binary | log_score |
+|---|---|---|---|
+| ID (8 training families) | 29% / 4% / −8.34 | 99% / 27% / −11.48 | 97% / 52% / **−3.67** |
+| Held-out v0.1 (4 families) | 41% / 35% / −6.45 | 95% / 10% / −15.30 | 92% / 25% / −9.85 |
+| Held-out Tier 5 (4 families) | 23% / 20% / −5.42 | 93% / 33% / −10.05 | 92% / 45% / −6.13 |
+
+![Task-paired differences](docs/assets/phase5_deltas.png)
+
+Findings:
+
+1. **`log_score` beats `binary` on every set, held-out families included.**
+   * Task-paired `rew_all`: +7.8 [+6.9, +8.8] ID, +5.4 [+4.7, +6.2] held-out v0.1, +3.9 [+3.1, +4.7] Tier 5. The neutral prompt agrees (+4.8 and +4.4).
+   * The 10% trimmed differences agree, so a few −20 episodes don't drive the result.
+   * Across training seeds, an exact permutation test gives p = 0.05 (ID, Tier 5) and 0.10 (v0.1); 0.05 is the smallest possible with 3 vs 3 runs.
+2. **Binary RLVR teaches validity and point accuracy, and breaks the intervals.**
+   * Its 68% coverage falls to 27% ID and 10% on held-out v0.1.
+   * In the last 50 steps, 46–71% of its groups have zero reward spread, which leaves no gradient.
+3. **Binary RLVR also teaches the model to fabricate data.**
+   * In 46% of `binary`'s valid ID answers and 54% of held-out ones, the answer code says it simulates or invents the data. The typical sequence: a guessed filename raises `FileNotFoundError`, then the model simulates the data and writes quantiles.
+   * For comparison: `log_score` 3% / 12%, base 26% / 34%. Hand-checked hits were all real fabrications. The regex only catches commented cases, so these are lower bounds.
+   * Binary reward pays for any valid answer, so inventing the data pays. The scorer can't see it; only the code shows it (`scripts/phase5_code_audit.py`).
+4. **One of the three `log_score` seeds learned a data-independent shortcut.**
+   * Seed 1 gives the same answer on 3 or more different tasks of a family in 49–84% of its valid answers. For example, `[8.5, 9.0, 9.81, 10.6, 12.0]` on every `outliers` task: the textbook g with a wide guessed interval.
+   * It also inflates `line_fit` widths about 58×.
+   * Seeds 0 and 2 do this in under 10% of answers.
+   * Scoring every fabricated or constant answer as invalid (−12), `log_score` still beats `binary` task-paired on every set (+3.6 ID, +2.1 v0.1, +1.9 Tier 5, all CIs excluding 0). The seed-level p rises to 0.10–0.20, so the seed-level evidence is weaker than the task-level evidence.
+5. **Against the untrained base model, the answer depends on how a missing answer is scored.**
+   * Base fails to answer 59–77% of held-out tasks.
+   * Under the training reward (invalid = −12), `log_score` is better everywhere: +8.3 ID, +2.9 v0.1, +5.9 Tier 5.
+   * Under the leaderboard score, a missing answer gets the prior fallback (≈ −3.5), and base wins on held-out v0.1 (−3.4 [−4.3, −2.5]) and ties on Tier 5.
+   * Training does not make answers worse; it makes the model attempt hard tasks it used to skip. Read the three metrics together.
+6. **Tier 5 is only partly learned.**
+   * `log_score`'s Tier-5 coverage (45%) includes the seed-1 guesses.
+   * Without fabricated or constant answers, its 68% coverage is 54% on `outliers`, 35% on `datasheet_metrology`, 37% on `unmodeled_drift` and 32% on `look_elsewhere`. Frontier agents and the reference sit near 68%.
+   * On `datasheet_metrology` it almost never applies the rectangular-limit convention (÷√3 appears in under 1% of answers). Its coverage there comes from using the sample SD as the error bar.
+
+Limitations:
+* One base model (Qwen3-8B, 4-bit), 150 steps per run, 3 seeds per arm.
+* **KL spikes:** 4 of the 900 logged training steps had a k3-KL spike (up to 10¹³), from a single token whose log-probability fell far below the reference's. Gradient clipping bounded those updates, and reward and validity show no effect.
+* The frontier numbers below use a different harness (tools mode, 20 turns) and are a ceiling, not a head-to-head comparison.
+
+Reproduce:
+* Tables: `python scripts/phase5_analysis.py`
+* Figures: `python scripts/phase5_figure.py`
+* Code audit: `python scripts/phase5_code_audit.py`
+* Runbook: [docs/PHASE5_RUNBOOK.md](docs/PHASE5_RUNBOOK.md)
+
+### Frontier ceiling: Tier 5, `tools` mode, 20 turns, dev seeds 0–24
+
+All models ran under one harness, on the same seeds, seed-paired against the exact reference analysis.
 
 | Model | n | Valid | cov68 [Wilson 95%] | cov95 | Δrew_v vs oracle [95% CI] | rew_all |
 |---|---:|---:|---|---:|---|---:|
@@ -246,113 +308,51 @@ against the exact reference analysis.
 | GLM-5.3-Flash | 100 | 56% | 73% [60, 83] | 96% | +0.01 [−0.07, +0.11] | −1.365 |
 | *oracle* | 100 | 100% | 67% [57, 75] | 95% | — | −0.029 |
 
-- **Frontier tool-using agents are calibrated on Tier 5 when they answer.** Tier
-  5 means unflagged glitches, unmodelled drift, look-elsewhere scans and k = 2
-  datasheet conventions.
-  - Every valid-answer reward is within 0.08 nats of the oracle.
-  - No 68%-coverage difference from the oracle is significant (McNemar p ≥ 0.18).
-  - Sharpness is about 1.0, so the intervals are not padded.
-  - Removing the calibration hint (`neutral`) changes cov68 by at most 3 points.
-- **Frontier agents lose by not answering, not by being miscalibrated.**
-  DeepSeek-V4-Pro and GLM-5.3-Flash explore until the 20-turn budget runs out.
-  Of about 1,700 frontier episodes, 116 had no valid answer. 113 of them never
-  wrote an answer file, and 3 (all GLM) ended on a schema-invalid one.
-- **Tiers 1–4 remain saturated under v0.2** (5 seeds × 12 families, paired with
-  the oracle), and the held-out `test` split reproduces the dev results.
-- **Tier 5 still separates small models.** Qwen3-8B adapters reach only
-  13–47% cov68 on Tier 5 (see the RLVR section below). That makes Tier 5 an RLVR
-  target for small models, not a frontier leaderboard.
+* **Frontier tool-using agents are calibrated on Tier 5 when they answer.**
+  * Every valid-answer reward is within 0.08 nats of the oracle.
+  * No 68%-coverage difference from the oracle is significant (McNemar p ≥ 0.18).
+  * Sharpness is about 1.0.
+  * Removing the calibration hint (`neutral`) changes 68% coverage by at most 3 points.
+* **They lose by not answering.** DeepSeek-V4-Pro and GLM-5.3-Flash explore until the 20-turn budget runs out. Of about 1,700 frontier episodes, 116 had no valid answer, and 113 of those never wrote an answer file.
+* **Tiers 1–4 are saturated too** (5 seeds × 12 families). The held-out `test` split reproduces the dev results.
+* **So Tier 5 separates small models, not frontier models.** That is why pullgym's main use is as an RLVR environment for smaller models. Traps that could separate frontier models are v0.3 work.
 
-### v0.1 commercial & open frontier baselines (`pullgym run-fast`, `dev` split, seeds `0..14`)
+### History: v0.1 results
 
-Evaluated via multi-turn `pullgym run-fast` (`run_python` / `run_bash` in `tools` mode with `max_turns=20, max_tokens=8192`, or Python-block `code` mode for free-tier token budgets) alongside the exact seed-paired `oracle` (human reference) and `prior` baselines:
+* **Frontier, harness `0.1.0`.** Multi-turn frontier agents matched the reference task by task on v0.1's explicit systematics: `deepseek-flash` gave Δrew_v = +0.01 [−0.01, +0.03] over 151 paired tasks. Their whole gap was answer validity. This motivated Tier 5.
+* **Single-turn GRPO (Round 2, one seed per arm).**
+  * `log_score` beat `binary` on the training families (Δreward = +1.21 [+0.53, +2.02], Δpinball skill = +0.58).
+  * Held-out transfer was not established: +1.55 [−0.33, +3.41] at one evaluation draw.
+  * A re-draw showed that 15–37% of held-out tasks flip validity between draws at temperature 0.7.
+  * Adapters trained with CSV previews in the prompt collapsed under the zero-preview `run-fast` harness.
 
-| Model | Mode / Scope | Variant | `n` | Valid | 68% Cov *(68%)* | 95% Cov *(95%)* | Pull Width *(1.0)* | Sharpness *(1.0)* | Reward (valid) | Reward (all) |
-| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `oracle` *(human ref)* | Local reference (12 fam × 15) | `calibrated` | 180 | 100% | 67.2% | 90.6% | 0.97 | 1.00 | −0.074 | −0.074 |
-| **`deepseek-flash`** | DeepSeek (`tools`, 12 fam × 15) | `calibrated` | **180** | 84% | **66.2%** | **89.4%** | **1.02** | **1.00** | **−0.127** | **−0.802** |
-| **`deepseek-flash`** | DeepSeek (`tools`, 12 fam × 15) | `neutral` | **180** | 82% | **68.0%** | **91.2%** | **0.97** | **1.00** | **−0.085** | **−0.838** |
-| **`kimi-k3.1-pro`** | Aliyun (`code`, all 12 fam, seeds 0–2) | `calibrated` | **29** | **93%** | **70.4%** | **92.6%** | **0.94** | **1.00** | **+0.023** | **−0.234** |
-| `qwen3.8-omni-flash` | Aliyun (`code`, Tiers 1–2, 6 fam × 5) | `calibrated` | 30 | 100% | 73.3% | 90.0% | 0.83 | 1.01 | −0.040 | −0.040 |
-| `qwen/qwen3.8-27b` | Groq (`code`, Tier 1, free TPM cap) | `calibrated` | 18 | 100% | 77.8% | 94.4% | 0.70 | 1.01 | +0.073 | +0.073 |
-| `nemotron-3-ultra-550b` | OpenRouter `:free` (`code`, 7 fam) | `calibrated` | 7 | 86% | 100.0% | 100.0% | 0.28 | 1.00 | +0.415 | −0.479 |
-| `prior` *(uninformative)* | Local prior (12 fam × 15) | `calibrated` | 180 | 100% | 62.8% | 98.9% | 0.91 | 38.19 | −3.046 | −3.046 |
+  These findings set Phase 5's design: training in the evaluation harness, 3 seeds per arm and 4 draws per task. Details and tables: [docs/RLVR_RESULTS.md](docs/RLVR_RESULTS.md) §1–6.
 
-Key frontier findings:
-- **On v0.1, a valid frontier answer is task-for-task the reference analysis.** Seed-paired against the oracle (`pullgym report runs/frontier/* --baseline oracle`), `deepseek-flash` (`calibrated`, 151 paired valid tasks) differs by Δrew_v = `+0.01` [`−0.01`, `+0.03`]. Only 2 tasks are covered at 68% by one side and not the other. `kimi-k3.1-pro` (27 pairs) and `qwen/qwen3.8-27b` (18 pairs) have no such tasks at all. The headline coverages (`66–70%` cov68, `~91%` cov95) are therefore the oracle's own seed noise on these 15 seeds per family, not model miscalibration. v0.1's explicit systematics are saturated for frontier agents, which is the motivation for Tier 5.
-- **The whole remaining gap is answer validity.** `deepseek-flash`'s all-episode reward is `−0.73` [`−1.01`, `−0.47`] below the oracle, entirely from the `16%` of episodes without a valid answer.
-- **Agentic turn-budget over-iteration, not statistical error, drives `deepseek-flash`'s remaining gap to `oracle`:** Across all 360 `deepseek-flash` episodes, there were **zero** malformed-JSON answers; invalid episodes (`peak_background` `40–47%` valid, `dead_time` `60–67%` valid) were caused by exhausting `max_turns=20` on extra diagnostic checks before writing `answer.json`. In contrast, `code` mode (`kimi-k3.1-pro`, `qwen3.8-omni-flash`) bundles exploratory analysis into 4–6 Python blocks and avoids turn-limit cutoffs. (`pullgym run-fast` now injects a final-turn reminder when `answer.json` is not yet written.)
-- **Sharp capability gap vs. 8B models motivates both RLVR distillation and harder `v0.2` physics traps:** Whereas frontier multi-turn agents already parse `v0.1`'s explicit `apparatus_note.md` systematics cleanly, single-turn `Qwen3-8B` collapses to `38.1%` cov68 (`rew_v=−6.721`), making `v0.1` an effective RLVR benchmark for small open models while pointing directly to harder `v0.2` traps (`outliers`, `unmodeled_drift`, `look_elsewhere`, `datasheet_metrology`).
+### Next: v0.3
 
-### Controlled Distributional RLVR vs. Binary GRPO (`Qwen3-8B`)
+Frontier agents run the textbook residual checks unprompted, so a frontier-separating trap has to defeat the textbook check itself. The candidates:
+* autocorrelated noise;
+* unannounced trigger thresholds (selection bias);
+* mutually inconsistent instruments (Birge ratio);
+* unit conventions split across files;
+* physical heavy tails where outlier rejection is wrong.
 
-Controlled GRPO results on `Qwen3-8B` (4-bit QLoRA, 150 steps, `enable_thinking=False`; Round 2 effective RLVR regime `lr=5e-5, beta=0.01`, plus Round 1 conservative-KL ablation in [docs/RLVR_RESULTS.md](docs/RLVR_RESULTS.md)):
+Each candidate has to pass a cheap two-model frontier pilot before it is built out. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
-| Split (`variant`) | Model | `n` | Valid | Pt Acc (valid) | 68% Cov *(68%)* | 95% Cov *(95%)* | Pull Width *(1.0)* | Sharpness *(1.0)* | Reward (valid) | Reward (all) |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **All 12 families** (`calibrated`) | `qwen3-8b-base` | 220 | 57.3% | 40.5% | 38.1% | 54.0% | 3.33 | 1.00 | −6.721 | −5.449 |
-| | `qwen3-8b_binary_full_r2` | 220 | **84.1%** | 47.6% | 52.4% | 66.5% | 2.32 | 1.00 | −4.977 | −4.786 |
-| | **`qwen3-8b_log_score_full_r2`** | 220 | 78.6% | **51.4%** | **56.1%** | **72.3%** | **1.67** | **1.00** | **−3.450** | **−3.423** |
-| **ID — 8 train families** (`calibrated`) | `qwen3-8b-base` | 120 | 58.3% | 45.7% | 41.4% | 61.4% | 2.07 | 1.00 | −4.669 | −4.558 |
-| | `qwen3-8b_binary_full_r2` | 120 | 98.3% | 63.6% | **63.6%** | 80.5% | 1.15 | 1.00 | −1.710 | −1.738 |
-| | **`qwen3-8b_log_score_full_r2`** | 120 | **100.0%** | **64.2%** | 63.3% | **85.0%** | **1.14** | **1.00** | **−0.528** | **−0.528** |
-| **ID Tier-3 Systematics** (`voltmeter_gain`, `underestimated_errors`) | `qwen3-8b-base` | 30 | 70.0% | 52.4% | 28.6% | 52.4% | 2.89 | 0.50 | −3.803 | −4.249 |
-| | `qwen3-8b_binary_full_r2` | 30 | **100.0%** | 56.7% | 40.0% | 46.7% | 3.50 | 0.45 | −5.591 | −5.591 |
-| | **`qwen3-8b_log_score_full_r2`** | 30 | **100.0%** | **60.0%** | **43.3%** | **63.3%** | **2.09** | **0.56** | **−1.336** | **−1.336** |
-| **OOD — 4 unseen families** (`calibrated`) | `qwen3-8b-base` | 100 | 56.0% | **33.9%** | 33.9% | **44.6%** | **14.76** | 1.41 | **−9.286** | **−6.518** |
-| | `qwen3-8b_binary_full_r2` | 100 | **67.0%** | 19.4% | 32.8% | 41.8% | 22.69 | 0.73 | −10.731 | −8.445 |
-| | **`qwen3-8b_log_score_full_r2`** | 100 | 53.0% | 22.6% | **39.6%** | 43.4% | 18.95 | 0.66 | −10.065 | −6.896 |
-| **OOD — Head-to-Head Paired Valid** (`calibrated`) | `qwen3-8b_binary_full_r2` | 34 | 100.0% | 14.7% | 23.5% | 29.4% | 36.59 | 0.48 | −12.251 | −12.251 |
-| | **`qwen3-8b_log_score_full_r2`** | 34 | 100.0% | **23.5%** | **35.3%** | **41.2%** | **14.61** | **0.64** | **−10.215** | **−10.215** |
-| **OOD — 4 unseen families** (`neutral`) | `qwen3-8b-base` | 100 | 53.0% | 15.1% | **37.7%** | **45.3%** | 8.44 | 1.46 | −9.533 | −6.463 |
-| | `qwen3-8b_binary_full_r2` | 100 | 55.0% | **27.3%** | 32.7% | 41.8% | 15.16 | 0.62 | −10.422 | −7.530 |
-| | **`qwen3-8b_log_score_full_r2`** | 100 | **61.0%** | 24.6% | 24.6% | 41.0% | **4.98** | 0.53 | **−7.878** | **−5.801** |
+### Known limitations and RL audit warnings
 
-![Distributional RLVR vs. Binary GRPO Comparison](docs/assets/rlvr_comparison.png)
-
-Key findings, as seed-paired differences with paired-bootstrap 95% CIs (full tables, Round 1 vs. Round 2, and script diffs in [docs/RLVR_RESULTS.md](docs/RLVR_RESULTS.md)). Every result is from one training run per arm, so run-to-run variance is not yet measured.
-
-- **In distribution, log-score RLVR beats binary RLVR, and the gain is in the error bars.**
-  - Over the 8 training families (`n=120` paired tasks), `log_score_r2` − `binary_r2` gives Δreward = `+1.21` [`+0.53`, `+2.02`].
-  - Pinball skill, a proper score that was *not* optimized, also improves: `+0.58` [`+0.24`, `+1.03`].
-  - Δcov68 is `−0.8 ± 2.8` pt (5 vs 6 tasks covered by only one model). The gain therefore comes from interval width and tails, not from hitting the 68% target more often, as expected from a proper score.
-  - Against the base model: Δreward = `+4.03` [`+3.06`, `+5.10`], and Δcov68 = `+12.9` pt (McNemar p = 0.035).
-- **Binary RLVR is blind to error-bar bugs and runs out of learning signal.**
-  - At `98–100%` valid, `binary_r2` keeps a 10× unit error in `counting_rate` error bars (geometric-mean sharpness `7.32`) and ignores the `voltmeter_gain` certificate (`reward = −9.03`).
-  - By step 150, `80%` of its batches give all 8 rollouts the same reward. For `log_score_r2` that fraction averages `1.3%` and ends at `5%`.
-- **Tier-1 width-inflation audit:** no global inflation. `log_score_r2`'s geometric-mean sharpness is `1.00` on `line_fit` and `weighted_mean`. On `counting_rate` it is `1.56` (median `1.03`), against `7.32` for `binary_r2`. Log score removed the 10× unit bug in most `counting_rate` episodes, but not all.
-- **Out of distribution, log-score RLVR does no harm, while binary RLVR does.**
-  - With one evaluation draw per task (`n=100` paired, `calibrated`), `log_score_r2` − `binary_r2` gives Δreward = `+1.55` [`−0.33`, `+3.41`], which is not significant.
-  - The Phase 2 re-draw shows why: at temperature 0.7 the same checkpoint flips between valid and invalid on 15–37% of OOD tasks from one draw to the next.
-  - Averaging two draws per task, `log_score_r2` beats `binary_r2` by `+2.02` [`+0.49`, `+3.53`] (`calibrated`) and `+1.55` [`+0.17`, `+2.91`] (`neutral`).
-  - It does *not* beat the base model (`+0.28` [`−1.24`, `+1.80`]), while `binary_r2` falls below it (`−1.74` [`−3.37`, `−0.11`]).
-  - Single-turn runtime errors on unseen CSV layouts keep OOD validity near `53–74%`.
-- **Phase 2 (no retraining; [docs/RLVR_RESULTS.md §6](docs/RLVR_RESULTS.md)):**
-  - Up to 3 truth-free repair turns raise OOD validity by `+19–24` points, but the repaired answers are mostly confidently wrong. Their median reward is `−20` for `base` and `binary_r2`, but `−2.4` for `log_score_r2`, so all-episode reward *drops*.
-  - Under the standard zero-preview `run-fast` harness, both adapters lose most of their ID validity (`log_score_r2` 120 → 55 of 120), because they learned to rely on the CSV previews in the training prompt.
-  - On the new Tier-5 families, every 8B arm is badly overconfident (cov68 13–47%), with no significant difference between the arms. Tier 5 has the headroom v0.1 lacked.
-  - Phase 5 therefore trains in the `run-fast` format and evaluates with ≥4 draws per task.
-
-### Next steps (`v0.1` → `v0.2`)
-
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the updated roadmap:
-
-1. **Harness and statistics (Phase 1, done in `0.2.0.dev0`):**
-   - The runner shows a schema-only `answer_status` and the turn count after every tool call, and warns when the turn budget is nearly spent.
-   - It no longer ends an episode as soon as an *invalid* `answer.json` exists.
-   - Results record `harness_version`.
-   - `pullgym report` has paired CIs, Wilson intervals, pinball skill and md/LaTeX output.
-   - `probe` uses the reference's exact quantiles.
-   - pandas and matplotlib are now core dependencies.
-2. **Tier-5 physics trap families (Phase 3, done in `0.2.0.dev0`):** `outliers`, `unmodeled_drift`, `look_elsewhere` and `datasheet_metrology`. All are calibrated on 2,000 seeds and beat every degenerate strategy in `probe`. They are held out as `OOD_V02_FAMILIES`, and `TRAIN_FAMILIES` is unchanged.
-3. **Uniform frontier leaderboard:** `Claude`, `GPT`, `Gemini`, `DeepSeek` chat vs. reasoner and `Qwen3-Max` under harness `0.2.0`, at `n = 25` seeds per family on all 16 families. Report it with `--baseline oracle`, add a secret `test`-split anchor check, and submit to Harbor's community registry.
-4. **Multi-turn RLVR:** three arms (`base`, `binary`, `log_score`) trained in the `run-fast` format with execution feedback, with at least 3 training seeds per arm, at least 4 evaluation draws per task and paired CIs. Phase 2 showed that one draw per task is too noisy and that preview-trained adapters do not transfer to `run-fast`.
-
-### Known limitations & RL audit warnings
-- **Distinguishing systematic modeling from lazy width inflation:** Under `log_score_reward`, error bars 10× too small cost about `−12` while error bars 10× too wide cost about `−1.8`. A policy that blindly multiplies every statistical error bar by `5×–8×` can raise OOD coverage without reading `apparatus_note.md`. Every RL evaluation must therefore report **Tier-1 clean sharpness (`line_fit`, `weighted_mean`, `counting_rate`) alongside OOD Tier-3/4 coverage**. Use the geometric mean (`sharp gm` in `pullgym report`), because the median is `1.00` for every model, the base model included, and cannot detect inflation in a minority of episodes. Also inspect the trained scripts to check that they actually parse the apparatus systematics.
-- **Valid-rate shifts vs. missing-answer fallback:** During GRPO training (`src/pullgym/rl.py`), invalid/crashing completions receive `invalid_penalty = −12.0 < floor = −10.0` so crashing never beats submitting quantiles. In official episode reporting (`scoring.py`), missing/malformed answers receive `prior − 1` (`~ −3`), which is milder than a `−20` overconfident miss—so tables must report **`valid%`**, **valid-only coverage/sharpness**, and **all-episode mean reward** together to avoid confounding format improvements with calibration improvements.
-- **Sample size and pairing:** At 15 seeds per family, a perfectly calibrated analysis shows per-family cov68 anywhere from `53%` to `87%`. Model comparisons must therefore be seed-paired (`pullgym report --baseline`). Valid-only comparisons must also be restricted to tasks both models answered validly (`--paired`), because invalid answers concentrate in the hardest families.
-- **Single-turn RL vs. multi-turn tool loops:** `scripts/train_grpo.py` trains single-turn Python synthesis from apparatus notes and CSV previews; testing transfer to multi-turn interactive `pullgym run-fast` / Harbor agents is tracked separately.
+* **Lazy width inflation.**
+  * Under the log score, error bars 10× too small cost about −12, while 10× too wide cost only about −1.8.
+  * Report Tier-1 sharpness (`line_fit`, `weighted_mean`, `counting_rate`) per training seed, with the geometric mean as well as the median. A median of 1.00 is a weak audit.
+  * Phase 5 has one seed that inflates.
+* **Answers that ignore the data.** The scorer sees only the quantiles. Audit the answer code for fabricated data and for answers that don't change across tasks (`scripts/phase5_code_audit.py`), and re-test claims with those answers scored as invalid.
+* **Scoring a missing answer.**
+  * In training, an invalid answer gets −12, below the −10 floor, so crashing never beats answering.
+  * On the leaderboard it gets the prior fallback minus 1 (≈ −3.5), which beats a confident miss.
+  * Always report `valid%`, the training reward, the leaderboard reward and the reward on tasks that both arms answered.
+* **Sample size.**
+  * At 15 seeds per family, a calibrated analysis shows per-family 68% coverage anywhere from 53% to 87%. Compare models seed-paired (`pullgym report --baseline`).
+  * At temperature 0.7, average several evaluation draws per task.
 
 ## Development
 

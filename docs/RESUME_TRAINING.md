@@ -1,4 +1,6 @@
-# pullgym — Training Reproducibility & Handoff Guide
+# pullgym — Training Reproducibility & Handoff Guide (legacy, v0.1 single-turn)
+
+> **Legacy.** This guide covers the v0.1 single-turn GRPO pipeline (`scripts/train_grpo.py`, the Colab notebook) behind Round 1/Round 2 in [RLVR_RESULTS §1–5](RLVR_RESULTS.md). It is kept so those results stay reproducible. For the current v0.2 multi-turn pipeline, use [PHASE5_RUNBOOK.md](PHASE5_RUNBOOK.md).
 
 > **Completed Status:** Both Round 1 (`lr=1e-5, beta=0.04, steps=150`) and Round 2 (`lr=5e-5, beta=0.01, max_grad_norm=1.0, steps=150`) `Qwen3-8B` GRPO experiments (`log_score` vs. `binary`, 1,600 evaluated episodes) are **complete and audited** in [docs/RLVR_RESULTS.md](RLVR_RESULTS.md). Keep this guide for reproducing or extending those runs (for Round 2 effective adaptation, pass `--steps 150 --lr 5e-5 --beta 0.01 --num-generations 8 --grad-accum 4`).
 
@@ -96,7 +98,7 @@ Best when your Mac will stay awake for ~1.5–2 hours. A100-40GB costs **`8.16 u
 
 Best if you want to leave training unattended or close your laptop.
 
-1. Sync the latest `notebooks/train_grpo_colab.ipynb` (already updated with `Qwen3-8B`, `ENABLE_THINKING=False`, `temp=0.7`, `presence_penalty=1.0`, `vllm-bnb-plugin`, `lr=1e-5`, `GRAD_ACCUM=4`, `MAX_STEPS=100`) to Google Drive (or open it directly from GitHub `kekeandzeyu/pullgym` with `USE_DRIVE_REPO = False`).
+1. Sync the latest `notebooks/train_grpo_colab.ipynb` (already updated with `Qwen3-8B`, `ENABLE_THINKING=False`, `temp=0.7`, `presence_penalty=1.0`, `vllm-bnb-plugin`, `lr=1e-5`, `GRAD_ACCUM=4`, `MAX_STEPS=100`) to Google Drive (or open it directly from the GitHub repository with `USE_DRIVE_REPO = False`).
 2. Select **Runtime → Change runtime type → A100 GPU** (or **L4 GPU**).
 3. Run Cell 1 & Cell 2, then **Runtime → Restart session** once if Pillow was upgraded (skip Cell 2 after restart).
 4. Set `SANITY_CHECK = False` and `ARM = "log_score"` in Cell 3 → run Cells 3–8. Checkpoints save to `/content/drive/MyDrive/pullgym_rlvr/` every 50 steps and auto-resume after any disconnect.

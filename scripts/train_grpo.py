@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Standalone GRPO training & evaluation script for pullgym (Unsloth + TRL + vLLM).
 
+Legacy: the v0.1 single-turn pipeline behind Round 1/Round 2 (docs/RLVR_RESULTS.md
+§1-5), kept for reproducibility. The v0.2 multi-turn trainer is scripts/train_grpo_mt.py.
+
 Designed to run directly on a Colab Pro L4 (24 GB) or A100 (40 GB) GPU over SSH
 via ``google-colab-cli`` (or inside a Colab terminal).
 

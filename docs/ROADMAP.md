@@ -1,6 +1,15 @@
 # pullgym — Technical Audit, Bottlenecks & ML/RL Roadmap
 
-## 1. Current Status Snapshot (`v0.1.0` Released → `v0.2.0` In Progress)
+## 1. Status: v0.2 complete (release pending)
+
+**v0.2 has:**
+* 16 families across 5 tiers, including Tier 5 (unprompted diagnostics and datasheet conventions).
+* The paired-statistics harness.
+* A 9-model frontier matrix: frontier agents are calibrated on Tier 5 whenever they answer.
+* A controlled multi-turn RLVR comparison on Qwen3-8B with 3 seeds per arm. Proper-score training beats binary training task-paired on the training families, the v0.1 held-out families and Tier 5.
+* A code audit. It found that binary training teaches data fabrication, and that one `log_score` seed learned data-independent answers. The task-paired result survives scoring those answers as invalid; the seed-level evidence weakens to p = 0.10–0.20.
+
+Details are in §2 and [RLVR_RESULTS §7](RLVR_RESULTS.md). The v0.1 snapshot below is kept as history.
 
 ### Completed & Verified (`v0.1.0`)
 * **Core Benchmark & Calibrated Reference Suite (`src/pullgym/`):** 12 experiment families across 4 tiers (`line_fit` through `dead_time`, `correlated_norm`, `no_signal`), five-quantile proper `log_score_reward`, verified on 2,000+ seeds (`pullgym calibrate`, `pullgym probe`), plus secret-seed held-out Harbor export (`pullgym export`).
@@ -19,7 +28,7 @@
 
 ---
 
-## 2. Next Milestones (`v0.2.0`)
+## 2. v0.2 Milestones (all done)
 
 0. **Phase 1, harness and statistics: done in `0.2.0.dev0`.**
    * Single-source `__version__`, with `harness_version` in every `result.json`.
@@ -60,6 +69,7 @@
    * **Binary breaks the intervals:** 68% coverage falls to 27% on the training families and 10% on OOD v0.1, with 46–71% zero-spread groups in its last 50 steps.
    * **Against base it depends on the metric:** `log_score` is better under the training reward and on tasks both answer, but not under the leaderboard fallback score on OOD v0.1, because base mostly fails to answer and so gets the safe −3.5 fallback.
    * **Width audit:** one `log_score` seed inflates `line_fit` widths about 58×.
+   * **Code audit (Phase 6):** `binary` fabricates the data in about half of its valid answers. `log_score` seed 1 gives the same answer across different tasks in 49–84% of its answers. With those answers scored as invalid, `log_score` still beats `binary` task-paired everywhere, at seed-level p = 0.10–0.20 ([RLVR_RESULTS §7.5](RLVR_RESULTS.md)).
 
    Design as run: A controlled comparison of `base-mt`, `binary-mt` and `log_score-mt`, with 3 training seeds per trained arm.
    * **Question:** does proper-score training on the 8 training families carry over to the held-out families, especially the unprompted Tier-5 diagnostics? The 8B models fail those, while frontier agents are oracle-level on them.
@@ -76,7 +86,16 @@
 * The core experiment is the controlled `binary` vs `log_score` comparison.
 * The frontier matrix is a supporting finding: frontier agents are calibrated whenever they produce an answer, and their only loss is validity. It explains why the environment's value lies in training smaller models, and it is not a leaderboard claim.
 
-## 2c. v0.3 ideas: traps that could separate frontier models
+## 2c. Next: v0.3
+
+### RLVR follow-ups (from the Phase 5 audits)
+* **More training seeds or base models.** With 3 seeds per arm, one degenerate seed is enough to move the seed-level p from 0.05 to 0.20.
+* **Close the lazy paths in the reward without shaping it:**
+  * a lower floor, or a sharpness-aware proper score such as CRPS, against width inflation;
+  * report-time filters for fabricated or constant answers, as in `scripts/phase5_code_audit.py`. Rewarding "read the data" directly would add reward shaping and break the binary-vs-log-score control.
+* **Clamp the log-ratio** in the trainer's k3 KL term, to remove the rare single-token spikes.
+
+### Traps that could separate frontier models
 
 Phase 4 found exactly one frontier calibration failure: a ×1000 unit slip on a `datasheet_metrology` test task. Frontier agents run the standard residual diagnostics unprompted, so a v0.3 trap has to defeat the *textbook* check rather than skip it. Candidates:
 
